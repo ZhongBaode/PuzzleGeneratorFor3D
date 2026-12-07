@@ -151,5 +151,15 @@ Processing, clipping, mesh validation and 3MF compression run locally. Heavy mes
 
 The app opens with the image-to-3D workflow: compose an image, choose four colors, inspect the flat model, apply puzzle cuts, then inspect and download the separate printable pieces. The cutting stage embeds the full SVG editor, including target piece size, custom rows and columns, grid/Poisson Voronoi, jitter, random tabs, seam curvature, fit suggestions, presets, and SVG downloads. Cuts update automatically over the classified image. Dimensions are fixed to the image model even when loading a preset. Invalid or regenerating patterns cannot be confirmed. The same validated settings cut all backing and color layers; final packed, picture, and assembled arrangements remain available.
 
-Choose **SVG-only mode** at the top to use the standalone pattern editor, or open `?mode=svg` directly. The **Image → 3D** button starts a new image workflow. Switching to SVG-only closes the current image session; source images are not stored across page reloads.
+Choose **SVG-only mode** at the top to use the standalone pattern editor, or open `?mode=svg` directly. The **Image → 3D** button resumes the saved image workflow. The selected workflow mode is also remembered.
+
+## Automatic session saving and recovery
+
+The original uploaded image (including SVG source), composition, colors, nozzle, image detail, puzzle settings, current step, arrangement, selected plate, and completed model are saved locally in IndexedDB. The header shows when saving finishes. Reloading at the cutting stage restores settings with the cut preview paused: use **Generate / restart cut preview**, edit a parameter, or apply a ready pattern. A running worker is never resumed automatically. Completed downloads remain available from their saved model. **Stop generation** cancels an image/model/export job; restarting the cut preview replaces its worker.
+
+Saving is specific to this browser and site address. Clearing browser data removes the session; private browsing or storage quotas may prevent saving. Large completed models take more storage. The header reports save failures. Images remain on your device and are not included in exported settings presets.
+
+## Ready-to-use SVG cut patterns
+
+The image cutting stage offers classic jigsaw, rectangular keys, jittered Voronoi, and Poisson Voronoi patterns. Precomputed JSON geometry and real SVGs are included for 128, 160, 192, 224, and 256 mm long edges in both landscape and portrait orientations (40 patterns). Applying these needs no geometry generation. Custom sizes generate the chosen pattern at the exact model dimensions. All loaded patterns remain editable through the full editor; **Download pattern SVG** exports the current cuts. Maintainers can rebuild the shipped library with `npm run generate:patterns`.
 

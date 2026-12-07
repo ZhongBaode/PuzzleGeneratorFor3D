@@ -13,6 +13,55 @@ async function upload(page: Page) {
   await expect(page.locator('#iw-status')).toHaveText('Image ready.');
 }
 
+test('uploaded image, composition, colors and workflow progress survive reload', async ({ page }) => {
+  await upload(page);
+  await page.locator('#iw-size').selectOption('128');
+  await page.locator('#iw-zoom').fill('0.8');
+  await page.locator('#iw-crop-x').fill('0.2');
+  await expect(page.locator('#iw-autosave')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(page.locator('#iw-file-name')).toHaveText('four-colors.png');
+  await expect(page.locator('#iw-size')).toHaveValue('128');
+  await expect(page.locator('#iw-zoom')).toHaveValue('0.8');
+  await expect(page.locator('#iw-crop-x')).toHaveValue('0.2');
+  await page.locator('#iw-to-colors').click();
+  await page.locator('#iw-color-0').fill('#abcdef');
+  await page.locator('#iw-backing').selectOption('2');
+  await expect(page.locator('#iw-autosave')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(page.locator('#iw-to-model')).toBeVisible();
+  await expect(page.locator('#iw-color-0')).toHaveValue('#abcdef');
+  await expect(page.locator('#iw-backing')).toHaveValue('2');
+});
+
+test('reload abandons a stalled job and ready SVG cuts apply without regeneration', async ({ page }) => {
+  test.setTimeout(120000);
+  await upload(page); await page.locator('#iw-size').selectOption('128');
+  await page.locator('#iw-to-colors').click(); await page.locator('#iw-to-model').click(); await page.locator('#iw-to-cuts').click();
+  await page.locator('#count').fill('9');
+  await expect(page.locator('#iw-to-download')).toBeEnabled();
+  // Simulate a worker that never responds. Reload must not restart its job.
+  await page.evaluate(() => { Worker.prototype.postMessage = function () {}; });
+  await page.locator('#iw-to-download').click();
+  await expect(page.locator('#iw-cancel-generation')).toBeVisible();
+  await expect(page.locator('#iw-autosave')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(page.locator('#status-text')).toContainText('Preview paused');
+  await expect(page.locator('#count')).toHaveValue('9');
+  await expect(page.locator('#iw-to-download')).toBeDisabled();
+  await page.evaluate(() => { (window as any).geometryJobs = 0; const send = Worker.prototype.postMessage; Worker.prototype.postMessage = function (...args: any[]) { (window as any).geometryJobs++; return (send as any).apply(this, args); }; });
+  await page.locator('#apply-ready-cut').click();
+  await expect(page.locator('#ready-cut-note')).toContainText('No geometry regeneration needed');
+  await expect(page.locator('#stat-count')).toHaveText('16');
+  expect(await page.evaluate(() => (window as any).geometryJobs)).toBe(0);
+  await page.locator('#iw-to-download').click();
+  await expect(page.locator('#iw-download')).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('#iw-autosave')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(page.locator('#iw-download')).toBeVisible();
+  await expect(page.locator('.iw-controls')).toContainText('16 pieces');
+});
+
 test('main image workflow uses the full SVG editor and retains advanced cuts', async ({ page }) => {
   test.setTimeout(120000);
   await upload(page);
@@ -120,7 +169,8 @@ test('invalid images and custom sizes are recoverable, closing cancels the workf
   await page.locator('#iw-file').setInputFiles({name:'broken.png',mimeType:'image/png',buffer:Buffer.from('broken')});
   await expect(page.locator('#iw-error')).toBeVisible();
   await page.keyboard.press('Escape');await expect(page.locator('.image-workshop')).toHaveCount(0);
-  await page.locator('#image-workshop').click();await expect(page.locator('#iw-to-colors')).toBeDisabled();
+  await page.locator('#image-workshop').click();await expect(page.locator('#iw-to-colors')).toBeEnabled();
+  await expect(page.locator('#iw-file-name')).toHaveText('four-colors.png');
 });
 test('mobile workshop fits the screen and Back cancels model generation',async({page})=>{
   await page.setViewportSize({width:390,height:844});await upload(page);

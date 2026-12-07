@@ -26,3 +26,5 @@ dialog.image-workshop.main-image-workflow { width:100vw; max-width:100vw; height
   #iw-editor-preview { height:380px; }
   #iw-editor-preview .preview-panel { position:relative; min-height:380px; }
 }
+.iw-header #iw-cancel-generation { font-size:12px; padding:8px 12px; }
+.ready-cut-library { padding:12px; margin-bottom:14px; border:1px solid var(--line); border-radius:6px; }

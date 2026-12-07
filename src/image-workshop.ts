@@ -8,9 +8,10 @@ import { type Pattern } from './geometry';
 import { defaults, type Settings } from './settings';
 import { pathData } from './svg';
 import { createModelViewer } from './image-viewer';
+import { readImageSession, saveImageSession } from './image-session';
 
 export interface PuzzleEditorSession { getPattern(): Pattern; getSettings(): Settings; dispose(): void }
-export type MountPuzzleEditor = (controls: HTMLElement, preview: HTMLElement, settings: Settings, image: string) => PuzzleEditorSession;
+export type MountPuzzleEditor = (controls: HTMLElement, preview: HTMLElement, settings: Settings, image: string, paused?: boolean) => PuzzleEditorSession;
 export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEditor) {
   const dialog = document.createElement('dialog'); dialog.className = 'image-workshop';
   dialog.setAttribute('aria-label', 'Image puzzle workshop'); document.body.append(dialog);
@@ -23,6 +24,27 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
   let raster: Raster | VectorImage | undefined, model: Model | undefined, pattern: Pattern | undefined, exploded = true, plate = 0, pieceLayout: PieceLayout = 'packed';
   let cutSettings: Settings = { ...current, aspectLock: false };
   let editor: PuzzleEditorSession | undefined;
+  let restored = false, resumePaused = false;
+  let saveVersion = 0;
+  let savedRaster: typeof raster, savedModel: typeof model, savedPattern: typeof pattern;
+  const saveNote = document.createElement('p'); saveNote.id = 'iw-autosave'; saveNote.className = 'hint';
+  dialog.querySelector('.iw-header > div')!.append(saveNote);
+  function persist(checkpoint = false, source?: Blob) {
+    if (!restored || disposed) return;
+    if (editor) cutSettings = editor.getSettings();
+    const entries: Record<string, unknown> = { state: { version: 1, step, sourceName, width, height, edge, nozzle, size, zoom, cropX, cropY, aspect, detail, vectorMode, fillSlot, autoFill, automatic, colors: [...colors], backing, exploded, plate, pieceLayout, cutSettings: { ...cutSettings } } };
+    if (source) entries.source = source;
+    if (checkpoint || raster !== savedRaster || model !== savedModel || pattern !== savedPattern) {
+      entries.cache = { raster, model, pattern }; savedRaster = raster; savedModel = model; savedPattern = pattern;
+    }
+    saveNote.textContent = 'Saving on this device…';
+    const version = ++saveVersion;
+    void saveImageSession(entries).then(() => { if (!disposed && version === saveVersion) saveNote.textContent = 'Saved on this device'; }).catch(() => {
+      savedRaster = savedModel = savedPattern = undefined;
+      saveNote.textContent = 'Could not save locally. Browser storage may be full or unavailable; keep this tab open.';
+    });
+  }
+  for (const event of ['input', 'change', 'click', 'puzzle-settings-change']) dialog.addEventListener(event, () => queueMicrotask(() => persist()));
   let worker: Worker | undefined, job = 0, busy = false, disposed = false, disposeViewer: (() => void) | undefined;
   let pending: ((v: any) => void) | undefined;
   let disabledControls = new Map<HTMLInputElement | HTMLSelectElement | HTMLButtonElement, boolean>();
@@ -32,6 +54,7 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
   function clearError() { if ($('error')) $('error').hidden = true; }
   function setBusy(value: boolean) {
     busy = value;
+    cancelJob.hidden = !value;
     if (value) {
       disabledControls = new Map();
       controls.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input, select, button:not(#iw-back)').forEach(el => { disabledControls.set(el, el.disabled); el.disabled = true; });
@@ -40,6 +63,7 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     }
   }
   function run(payload: Record<string, unknown>): Promise<any> {
+    persist(true);
     stop(); setBusy(true); clearError(); status('Generating and verifying geometry…');
     worker = new Worker(new URL('./image.worker.ts', import.meta.url), { type: 'module' }); const id = ++job;
     return new Promise(resolve => {
@@ -60,6 +84,9 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
   const check = (id: string) => $<HTMLInputElement>(id).checked;
   const val = (id: string) => $<HTMLInputElement>(id).value;
   const num = (id: string) => $<HTMLInputElement>(id).valueAsNumber;
+  const cancelJob = document.createElement('button'); cancelJob.id = 'iw-cancel-generation'; cancelJob.textContent = 'Stop generation'; cancelJob.className = 'secondary'; cancelJob.hidden = true;
+  cancelJob.onclick = () => { stop(); setBusy(false); persist(); status('Generation stopped. Settings and image are saved; you can try again.'); };
+  dialog.querySelector('.iw-header')!.insertBefore(cancelJob, $('close'));
   function cropped(w: number, h: number) {
     if (!image) throw new Error('Choose an image first.');
     const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
@@ -106,6 +133,7 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     disposeViewer?.(); disposeViewer = undefined; clearError(); controls.innerHTML = `<nav class="iw-steps" aria-label="Generation steps">${['Image', 'Colors', 'Model', 'Cuts', 'Download'].map((s, i) => i + 1 === step ? `<b aria-current="step">${i + 1} ${s}</b>` : `<span>${i + 1} ${s}</span>`).join('')}</nav>`;
     preview.innerHTML = '';
     if (step === 1) renderImage(); else if (step === 2) renderColors(); else if (step === 3) renderModel(); else if (step === 4) renderCuts(); else renderDownload();
+    persist(true);
   }
   function renderImage() {
     controls.insertAdjacentHTML('beforeend', `<h3>Choose an image & compose</h3><p class="hint">PNG, JPEG, WebP, BMP or SVG · up to 20 MB. Nothing leaves your device.</p><input id="iw-file" aria-label="Input image" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/svg+xml,.svg"><p id="iw-file-name" class="hint"></p>${select('aspect', 'Model orientation', [['16:9', '16:9 · Landscape'], ['9:16', '9:16 · Portrait']], aspect)}${select('size', 'Model size · long edge', [['256', '256 mm'], ['224', '224 mm'], ['192', '192 mm'], ['160', '160 mm'], ['128', '128 mm'], ['custom', 'Custom long edge']], size)}<div id="iw-custom" ${size === 'custom' ? '' : 'hidden'}>${input('width', 'Long edge (mm)', edge, 32, 256, .1)}<p class="iw-warning">Custom scaling may lose fine image details. A model near the bed edge leaves less room for a brim or printer exclusion zones.</p></div><p id="iw-dimensions" class="hint"></p>${select('processing', 'Image processing', [['raster', 'Raster · adjustable detail'], ...(svg && !svg.vectorError ? [['vector', 'SVG · direct vector shapes'] as [string, string]] : [])], vectorMode ? 'vector' : 'raster')}<p id="iw-vector-info" class="hint"></p><div id="iw-detail-controls">${select('detail', 'Image resolution', [['standard', 'Standard · nozzle-aware'], ['high', 'High · 2× per side'], ['ultra', 'Ultra · 4× per side']], detail)}<p class="hint">More pixels reduce stair steps; they cannot restore missing source detail. Fine regions may be narrower than the nozzle. Higher levels take longer.</p></div><span>Nozzle diameter</span><div class="iw-nozzles">${[.4, .2].map(n => `<button type="button" id="iw-nozzle-${n * 10}" aria-pressed="${nozzle === n}">${n.toFixed(1)} mm${n === .4 ? ' · default' : ''}</button>`).join('')}</div><p id="iw-layer-info" class="hint"></p>${['zoom', 'crop-x', 'crop-y'].map((id, i) => field(id, ['Image scale · 100% covers the model', 'Horizontal position', 'Vertical position'][i], `<input id="iw-${id}" type="range" min="${i ? 0 : .1}" max="${i ? 1 : 3}" step="0.01" value="${i ? i === 1 ? cropX : cropY : zoom}">`)).join('')}<output id="iw-scale-info" class="hint"></output><div class="iw-actions"><button id="iw-fit-image" class="secondary" type="button">Fit whole image</button><button id="iw-cover-image" class="secondary" type="button">Fill frame</button></div>${select('fill', 'Blank space & transparency', [['auto', 'Auto · suggest from image border'], ...colors.map((c, i) => [String(i), `AMS ${i + 1} · ${c}`] as [string, string])], autoFill ? 'auto' : String(fillSlot))}<p id="iw-fill-info" class="hint"></p>`);
@@ -148,7 +176,7 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
         $<HTMLSelectElement>('fill').value = autoFill ? 'auto' : String(fillSlot);
         $('file-name').textContent = sourceName;
         for (const [id, value] of [['zoom', 1], ['crop-x', .5], ['crop-y', .5]] as const) $<HTMLInputElement>(id).value = String(value);
-        drawCrop(); status('Image ready.');
+        drawCrop(); status('Image ready.'); persist(true, file);
       } catch (e) { if (!disposed && token === job) error(e); }
       finally { if (!disposed && token === job) { setBusy(false); updateInfo(); } }
     });
@@ -217,7 +245,8 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     const source = host.firstElementChild!;
     const imageUrl = source instanceof HTMLCanvasElement ? source.toDataURL('image/png') : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(source))}`;
     host.remove();
-    editor = mountEditor($('editor-controls'), $('editor-preview'), { ...cutSettings, width, height }, imageUrl);
+    editor = mountEditor($('editor-controls'), $('editor-preview'), { ...cutSettings, width, height }, imageUrl, resumePaused);
+    resumePaused = false;
     listen('explode', 'change', () => { exploded = check('explode'); });
     listen('to-download', 'click', async () => {
       if (busy) return;
@@ -251,6 +280,35 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     listen('download-obj', 'click', () => { void download('obj'); });
   }
   $('close').onclick = () => dialog.close();
-  dialog.addEventListener('close', () => { disposed = true; stop(); editor?.dispose(); disposeViewer?.(); image?.close(); dialog.remove(); }, { once: true });
-  render(); dialog.showModal();
+  dialog.addEventListener('close', () => { persist(true); disposed = true; stop(); editor?.dispose(); disposeViewer?.(); image?.close(); dialog.remove(); }, { once: true });
+  controls.textContent = 'Restoring your saved session…'; dialog.showModal();
+  void (async () => {
+    try {
+      const saved = await readImageSession(); if (disposed) return;
+      const s = saved.state, c = saved.cache;
+      if (s?.version === 1 && !(saved.source instanceof Blob)) {
+        ({ width, height, edge, nozzle, size, zoom, cropX, cropY, aspect, detail, vectorMode, fillSlot, autoFill, automatic, colors, backing, exploded, plate, pieceLayout, cutSettings } = s);
+      }
+      if (s?.version === 1 && saved.source instanceof Blob) {
+        sourceName = s.sourceName;
+        const isSvg = /\.svg$/i.test(sourceName) || saved.source.type === 'image/svg+xml';
+        svg = isSvg ? readSvg(await saved.source.text()) : undefined;
+        if (svg) {
+          const url = URL.createObjectURL(new Blob([svg.text], { type: 'image/svg+xml' }));
+          try { const img = new Image(); img.src = url; await img.decode(); image = await createImageBitmap(img); }
+          finally { URL.revokeObjectURL(url); }
+        } else image = await createImageBitmap(saved.source);
+        if (disposed) { image.close(); return; }
+        ({ width, height, edge, nozzle, size, zoom, cropX, cropY, aspect, detail, vectorMode, fillSlot, autoFill, automatic, colors, backing, exploded, plate, pieceLayout, cutSettings } = s);
+        raster = c?.raster; model = c?.model; pattern = c?.pattern;
+        step = Math.max(1, Math.min(5, s.step));
+        if (step >= 3 && !model) step = 2;
+        if (step >= 4 && !raster) step = 2;
+        if (step === 5 && !pattern) step = 4;
+        resumePaused = step === 4;
+        dialog.style.setProperty('--iw-aspect', String(aspect === '16:9' ? 16 / 9 : 9 / 16));
+      }
+    } catch { saveNote.textContent = 'Could not restore the saved session. Your browser may have cleared its storage.'; }
+    restored = true; if (!disposed) render();
+  })();
 }

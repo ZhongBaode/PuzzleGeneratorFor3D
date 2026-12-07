@@ -4,6 +4,7 @@ import { defaults, layout, validateSettings, type Settings } from './settings';
 import { type Pattern, type Diagnostic } from './geometry';
 import { cuttingMask, cuttingMaskError, escapeXml, exportSvg, palette, pathData, svgFilename } from './svg';
 import { parsePresets, readPresets, writePresets, type Preset } from './presets';
+import { cutLibrary } from './cut-library';
 
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const icon = (name: string) => {
@@ -131,7 +132,13 @@ let pattern: Pattern | undefined;
 let imageEditor: { width: number; height: number; image: string } | undefined;
 let diagnostic: Diagnostic | undefined;
 let valid = false, timer: ReturnType<typeof setTimeout>, requestId = 0;
-const worker = new Worker(new URL('./geometry.worker.ts', import.meta.url), { type: 'module' });
+let worker = new Worker(new URL('./geometry.worker.ts', import.meta.url), { type: 'module' });
+function resetGeometryWorker() {
+  const onmessage = worker.onmessage, onerror = worker.onerror;
+  worker.terminate(); clearTimeout(timer); ++requestId; valid = false;
+  worker = new Worker(new URL('./geometry.worker.ts', import.meta.url), { type: 'module' });
+  worker.onmessage = onmessage; worker.onerror = onerror;
+}
 const stage = $('#stage'), svg = $<SVGSVGElement>('#preview');
 let view = { x: 0, y: 0, width: 250, height: 200 }, fitWidth = 250;
 let lastDimensions = '';
@@ -250,6 +257,7 @@ function showError(message: string, detail?: Diagnostic) {
   render(); if (detail) fit();
 }
 function schedule() {
+  if (imageEditor) document.querySelector('.image-workshop')?.dispatchEvent(new Event('puzzle-settings-change'));
   const confirmCuts = document.querySelector<HTMLButtonElement>('#iw-to-download'); if (confirmCuts && imageEditor) confirmCuts.disabled = true;
   if (imageEditor) { settings.width = imageEditor.width; settings.height = imageEditor.height; settings.aspectLock = false; }
   clearTimeout(timer); ++requestId; setBusy();
@@ -426,19 +434,54 @@ for (const id of ['close-guide', 'close-guide-bottom']) $(`#${id}`).addEventList
 syncControls(); refreshPresets(); schedule();
 if (storageWarning) toast(storageWarning);
 
-function mountImagePuzzleEditor(controls: HTMLElement, preview: HTMLElement, initial: Settings, image: string) {
+function mountImagePuzzleEditor(controls: HTMLElement, preview: HTMLElement, initial: Settings, image: string, paused = false) {
   const previous = { ...settings };
   const panel = $('.settings-panel'), workspacePreview = $('.preview-panel');
   const panelHome = document.createComment('puzzle settings'), previewHome = document.createComment('puzzle preview');
   panel.before(panelHome); workspacePreview.before(previewHome);
   controls.append(panel); preview.append(workspacePreview);
   imageEditor = { width: initial.width, height: initial.height, image };
-  settings = { ...initial, previewMode: 'pieces' }; aspectRatio = initial.width / initial.height;
+  settings = { ...initial, previewMode: paused ? initial.previewMode : 'pieces' }; aspectRatio = initial.width / initial.height;
   const svgButton = document.createElement('button'); svgButton.className = 'secondary'; svgButton.textContent = 'Download pattern SVG';
   svgButton.onclick = () => { if (valid) $<HTMLButtonElement>('#download').click(); else toast('Wait for valid geometry before downloading.'); };
   controls.append(svgButton);
+  const restart = document.createElement('button'); restart.id = 'restart-cut-preview'; restart.className = 'secondary'; restart.textContent = 'Generate / restart cut preview';
+  restart.onclick = () => { resetGeometryWorker(); schedule(); };
+  controls.prepend(restart);
+  const library = document.createElement('div'); library.className = 'ready-cut-library';
+  library.innerHTML = `<label class="field"><span>Ready-to-use cut patterns</span><select id="ready-cut-pattern">${cutLibrary.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label><button id="apply-ready-cut" class="secondary">Apply cut pattern</button><p class="hint" id="ready-cut-note">Standard model sizes load precomputed cuts immediately. Custom sizes generate once to preserve accurate dimensions.</p>`;
+  controls.prepend(library);
+  let libraryRequest = 0;
+  library.querySelector('button')!.onclick = async () => {
+    const preset = cutLibrary.find(p => p.id === (library.querySelector('select') as HTMLSelectElement).value)!;
+    resetGeometryWorker(); const id = ++libraryRequest, expectedJob = requestId;
+    settings = { ...preset.settings, width: initial.width, height: initial.height, previewMode: 'pieces' }; syncControls(); setBusy();
+    document.querySelector('.image-workshop')?.dispatchEvent(new Event('puzzle-settings-change'));
+    try {
+      const response = await fetch(new URL(`patterns/${preset.id}-${initial.width}x${initial.height}.json`, document.baseURI));
+      if (id !== libraryRequest || expectedJob !== requestId) return;
+      if (!response.ok || !response.headers.get('content-type')?.includes('json')) throw new Error('custom size');
+      const ready = await response.json() as Pattern;
+      if (id !== libraryRequest || expectedJob !== requestId) return;
+      if (ready.settings.width !== initial.width || ready.settings.height !== initial.height) throw new Error('size mismatch');
+      settings = { ...ready.settings, previewMode: 'pieces' }; syncControls();
+      worker.onmessage?.call(worker, new MessageEvent('message', { data: { id: requestId, pattern: ready } }));
+      document.querySelector('.image-workshop')?.dispatchEvent(new Event('puzzle-settings-change'));
+      library.querySelector('#ready-cut-note')!.textContent = 'Ready-made cuts applied. No geometry regeneration needed. You can customize them below.';
+    } catch {
+      if (id !== libraryRequest || expectedJob !== requestId) return;
+      library.querySelector('#ready-cut-note')!.textContent = 'Generating this pattern at your custom model size…'; schedule();
+    }
+  };
   document.body.classList.add('editing-image-cuts');
-  syncControls(); schedule(); requestAnimationFrame(fit);
+  syncControls();
+  if (paused) {
+    resetGeometryWorker(); pattern = undefined; diagnostic = undefined; $('#drawing').innerHTML = '';
+    $('#error').hidden = true; $('#warning').hidden = true; $('#stat-count').textContent = '—'; $('#stat-tabs').textContent = '—'; $('#stat-size').textContent = `${initial.width} × ${initial.height} mm`;
+    const confirm = document.querySelector<HTMLButtonElement>('#iw-to-download'); if (confirm) confirm.disabled = true;
+    $('#download').setAttribute('disabled', ''); $('#status').className = 'status'; $('#status-text').textContent = 'Preview paused · generate or apply a ready pattern to continue';
+  } else schedule();
+  requestAnimationFrame(fit);
   return {
     getSettings() { return { ...settings }; },
     getPattern() {
@@ -446,7 +489,8 @@ function mountImagePuzzleEditor(controls: HTMLElement, preview: HTMLElement, ini
       return structuredClone(pattern);
     },
     dispose() {
-      panelHome.replaceWith(panel); previewHome.replaceWith(workspacePreview); svgButton.remove();
+      ++libraryRequest; resetGeometryWorker();
+      panelHome.replaceWith(panel); previewHome.replaceWith(workspacePreview); svgButton.remove(); restart.remove(); library.remove();
       imageEditor = undefined; document.body.classList.remove('editing-image-cuts');
       settings = previous; aspectRatio = previous.width / previous.height; syncControls(); schedule();
     },
@@ -454,9 +498,12 @@ function mountImagePuzzleEditor(controls: HTMLElement, preview: HTMLElement, ini
 }
 async function startImageWorkflow() {
   if (document.querySelector('.image-workshop')) return;
+  try { localStorage.setItem('puzzle-foundry-mode', 'image'); } catch { /* IndexedDB reports session storage errors separately. */ }
   const { openImageWorkshop } = await import('./image-workshop'); openImageWorkshop({ ...settings }, mountImagePuzzleEditor);
   const dialog = $<HTMLDialogElement>('.image-workshop'); dialog.classList.add('main-image-workflow');
+  dialog.addEventListener('close', () => { try { localStorage.setItem('puzzle-foundry-mode', 'svg'); } catch { /* Optional preference. */ } }, { once: true });
   const close = $<HTMLButtonElement>('#iw-close'); close.textContent = 'SVG-only mode'; close.setAttribute('aria-label', 'Switch to SVG-only mode');
 }
 $('#image-workshop').addEventListener('click', () => { void startImageWorkflow(); });
-if (new URLSearchParams(location.search).get('mode') !== 'svg') void startImageWorkflow();
+let savedMode = 'image'; try { savedMode = localStorage.getItem('puzzle-foundry-mode') || 'image'; } catch { /* Default to image workflow. */ }
+if ((new URLSearchParams(location.search).get('mode') || savedMode) !== 'svg') void startImageWorkflow();

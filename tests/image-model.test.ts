@@ -3,11 +3,78 @@ import assert from 'node:assert/strict';
 import { unzipSync, strFromU8 } from 'fflate';
 import { area, generateWithClearance, booleanPaths, type Point } from '../src/geometry';
 import { defaults } from '../src/settings';
-import { detectPalette, mapRaster, rasterSize, colorRegions, extrude, verifyMesh, meshVolume, buildModel, positionedVertices, packPieces, type ModelPiece } from '../src/image-model';
+import { detectPalette, mapRaster, rasterSize, colorRegions, vectorRegions, extrude, verifyMesh, meshVolume, buildModel, arrangeModel, positionedVertices, packPieces, type ModelPiece } from '../src/image-model';
+import { modelSize, imagePlacement } from '../src/image-composition';
+import { suggestedBackground } from '../src/image-colors';
+import type { VectorImage } from '../src/image-vector';
 import { exportModel, exportPlate, exportObj } from '../src/image-export';
 const palette = ['#FFFFFF', '#000000', '#C12E1F', '#0A2989'];
 const raster = { width: 8, height: 4, labels: new Uint8Array([0,0,1,1,2,2,3,3,0,1,1,2,2,3,3,0,1,1,2,2,3,3,0,0,1,2,2,3,3,0,0,1]) };
 const pattern = (extra = {}) => generateWithClearance({ ...defaults, width: 64, height: 36, count: 4, tabStyle: 'jigsaw', tabSize: 2, ...extra });
+
+test('portrait dimensions, zoom-out padding, border suggestion and higher resolution remain independent of physical size', () => {
+  assert.deepEqual(modelSize(128, '9:16'), { width: 72, height: 128 });
+  assert.deepEqual(modelSize(128, '16:9'), { width: 128, height: 72 });
+  assert.deepEqual(imagePlacement(160, 90, 128, 72, .5, .5, .5), { x: 32, y: 18, width: 64, height: 36 });
+  const data = new Uint8ClampedArray(Array.from({ length: 9 }, (_, i) => i === 4 ? [255, 0, 0, 255] : [0, 0, 0, 255]).flat());
+  assert.equal(suggestedBackground(data, 3, 3, palette), 1);
+  const standard = rasterSize(72, .4, 128), high = rasterSize(72, .4, 128, 'high'), ultra = rasterSize(72, .4, 128, 'ultra');
+  assert.deepEqual(standard, { width: 90, height: 160 });
+  assert.deepEqual(high, { width: 180, height: 320 });
+  assert.deepEqual(ultra, { width: 360, height: 640 });
+});
+
+test('direct vector paint order, holes and clipped coverage survive 3MF export without a pixel grid', () => {
+  const source: VectorImage = { kind: 'vector', background: 0, layers: [
+    { slot: 1, paths: [[[-2, -2], [32.125, -2], [32.125, 38], [-2, 38]]] },
+    { slot: 2, paths: [[[10, 10], [40, 10], [40, 30], [10, 30]], [[15, 15], [15, 25], [25, 25], [25, 15]]] },
+  ] };
+  const regions = vectorRegions(source, 64, 36);
+  assert.ok(Math.abs(regions.flat().reduce((n, p) => n + area(p), 0) - 64 * 36) < .001);
+  for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) assert.equal(booleanPaths(regions[a], regions[b], 'intersection').length, 0);
+  assert.ok(regions[1].some(path => path.some(p => p[0] === 32.125)));
+  const model = buildModel(source, pattern(), palette, 0, .4, 'picture');
+  for (const p of model.pieces) for (const solid of p.solids) verifyMesh(solid.mesh);
+  const files = unzipSync(exportPlate(model, 0)), manifest = JSON.parse(strFromU8(files['Metadata/puzzle.json']));
+  assert.equal(manifest.source, 'vector'); assert.equal(manifest.layout, 'picture'); assert.equal(manifest.sourceGrid, undefined);
+});
+
+test('picture arrangement preserves relative positions and mesh size, checks spacing, and splits oversized pictures into fitting plates', () => {
+  for (const geometry of ['rectangular', 'voronoi'] as const) {
+    const p = pattern({ width: 144, height: 256, count: 9, geometry, jitter: .5, clearance: .2 });
+    const model = buildModel(raster, p, palette, 0, .4, 'picture');
+    assert.ok(model.plates > 1);
+    const originals = model.pieces.map(piece => JSON.stringify(piece.solids));
+    for (const piece of model.pieces) {
+      assert.ok(piece.x >= -1e-5 && piece.y >= -1e-5 && piece.x + piece.bounds.width <= 256 + 1e-5 && piece.y + piece.bounds.height <= 256 + 1e-5);
+      const original = p.pieces.find(q => q.id === piece.id)!;
+      const outline = original.outline.map(([x, y]) => [x - piece.bounds.x + piece.x, y - piece.bounds.y + 256 - piece.y - piece.bounds.height] as Point);
+      for (const other of model.pieces.filter(q => q.id > piece.id && q.plate === piece.plate)) {
+        const otherPath = p.pieces.find(q => q.id === other.id)!.outline.map(([x, y]) => [x - other.bounds.x + other.x, y - other.bounds.y + 256 - other.y - other.bounds.height] as Point);
+        assert.equal(booleanPaths([outline], [otherPath], 'intersection').length, 0);
+        const vertexDistance = (a: Point[], b: Point[]) => Math.min(...a.map(point => Math.min(...b.map((start, i) => {
+          const end = b[(i + 1) % b.length], dx = end[0] - start[0], dy = end[1] - start[1];
+          const t = Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / (dx * dx + dy * dy)));
+          return Math.hypot(point[0] - start[0] - t * dx, point[1] - start[1] - t * dy);
+        }))));
+        assert.ok(Math.min(vertexDistance(outline, otherPath), vertexDistance(otherPath, outline)) >= model.spacing - 1e-4);
+      }
+    }
+    // The entire picture uses one uniform center expansion, while every solid remains unchanged.
+    const offsets = model.pieces.map(piece => {
+      const original = p.pieces.find(q => q.id === piece.id)!;
+      return { center: original.center, dx: piece.overviewX! - piece.bounds.x };
+    }).sort((a, b) => a.center[0] - b.center[0]);
+    const first = offsets[0], last = offsets.at(-1)!;
+    const factor = (last.dx - first.dx) / (last.center[0] - first.center[0]);
+    assert.ok(factor > 0);
+    for (const item of offsets) assert.ok(Math.abs(item.dx - first.dx - (item.center[0] - first.center[0]) * factor) < 1e-8);
+    arrangeModel(model, p, 'packed'); assert.equal(model.layout, 'packed');
+    assert.deepEqual(model.pieces.map(piece => JSON.stringify(piece.solids)), originals);
+    arrangeModel(model, p, 'picture'); assert.equal(model.layout, 'picture');
+    assert.deepEqual(model.pieces.map(piece => JSON.stringify(piece.solids)), originals);
+  }
+});
 
 test('four-color detection is deterministic and nearest-color mapping uses four slots only', () => {
   const data = new Uint8ClampedArray(palette.flatMap(c => [...[1,3,5].map(i => parseInt(c.slice(i,i+2),16)),255]));

@@ -3,7 +3,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { readFile } from 'node:fs/promises';
 async function upload(page: Page) {
   await page.goto('./');
-  await page.locator('#image-workshop').click();
+  
   const image = await page.evaluate(() => {
     const c = document.createElement('canvas'); c.width=160;c.height=90;const ctx=c.getContext('2d')!;
     ['#FFFFFF','#000000','#C12E1F','#0A2989'].forEach((color,i)=>{ctx.fillStyle=color;ctx.fillRect(i*40,0,40,90);});
@@ -12,6 +12,46 @@ async function upload(page: Page) {
   await page.locator('#iw-file').setInputFiles({name:'four-colors.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')});
   await expect(page.locator('#iw-status')).toHaveText('Image ready.');
 }
+
+test('main image workflow uses the full SVG editor and retains advanced cuts', async ({ page }) => {
+  test.setTimeout(120000);
+  await upload(page);
+  await page.locator('#iw-size').selectOption('128');
+  await page.locator('#iw-to-colors').click();
+  await page.locator('#iw-to-model').click();
+  await page.locator('#iw-to-cuts').click();
+  await expect(page.locator('#iw-count')).toHaveCount(0);
+  await expect(page.locator('#width')).toBeHidden();
+  await expect(page.locator('.puzzle-source-image')).toBeVisible();
+  await page.locator('#sizingMode').selectOption('size');
+  await page.locator('#pieceSize').fill('32');
+  await page.locator('#tabStyle').selectOption('jigsaw');
+  await page.locator('#randomTabs').check();
+  await page.locator('#tabMin').fill('1');
+  await page.locator('#tabMax').fill('2');
+  await page.locator('#seamCurvature').fill('1');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await expect(page.locator('#stat-count')).toHaveText('8');
+  await expect(page.locator('#curve-hint')).toContainText('1.00');
+  await page.locator('#tabMin').fill('3');
+  await expect(page.locator('#error')).toBeVisible();
+  await expect(page.locator('#iw-to-download')).toBeDisabled();
+  await page.locator('#tabMin').fill('1');
+  await expect(page.locator('#iw-to-download')).toBeEnabled();
+  await page.screenshot({ path: 'artifacts/integrated-image-cuts.png', fullPage: true });
+  await page.locator('#iw-back').click();
+  await page.locator('#iw-to-cuts').click();
+  await expect(page.locator('#pieceSize')).toHaveValue('32');
+  await expect(page.locator('#randomTabs')).toBeChecked();
+  await expect(page.locator('#seamCurvature')).toHaveValue('1');
+  await expect(page.locator('#iw-to-download')).toBeEnabled();
+  await page.locator('#iw-to-download').click();
+  await expect(page.locator('#iw-download')).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('.iw-controls')).toContainText('8 pieces');
+  await page.locator('#iw-close').click();
+  await expect(page.locator('#width')).toBeVisible();
+  await expect(page.locator('.puzzle-source-image')).toHaveCount(0);
+});
 test('image to verified multicolor 3MF with explicit confirmations and editable palette', async ({page}) => {
   test.setTimeout(90000);
   await upload(page);
@@ -30,14 +70,14 @@ test('image to verified multicolor 3MF with explicit confirmations and editable 
   await page.locator('#iw-back').click();
   await expect(page.locator('#iw-color-0')).toHaveValue('#f4ee2a');
   await page.locator('#iw-to-model').click(); await page.locator('#iw-to-cuts').click();
-  await page.locator('#iw-count').fill('4');
+  await page.locator('#count').fill('4');
   await expect(page.locator('#iw-to-download')).toBeDisabled();
-  await page.locator('#iw-generate-cuts').click();
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await expect(page.locator('#iw-to-download')).toBeEnabled();
-  await expect(page.locator('#iw-cut-summary')).toContainText('4 actual pieces');
-  await page.locator('#iw-clearance').fill('0.25');
+  await expect(page.locator('#stat-count')).toHaveText('4');
+  await page.locator('#clearance').fill('0.25');
   await expect(page.locator('#iw-to-download')).toBeDisabled();
-  await page.locator('#iw-generate-cuts').click();
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await expect(page.locator('#iw-to-download')).toBeEnabled();
   await page.locator('#iw-to-download').click();
   await expect(page.locator('#iw-download')).toBeVisible({timeout:30000});
@@ -66,8 +106,8 @@ test('manual palette beta, custom crop, fine nozzle and assembled output',async(
   await page.locator('#iw-zoom').fill('1.5');await page.locator('#iw-crop-x').fill('0.2');
   await page.locator('#iw-to-colors').click();await page.locator('#iw-auto').uncheck();
   await page.locator('#iw-remap').click();await page.locator('#iw-to-model').click();await page.locator('#iw-to-cuts').click();
-  await page.locator('#iw-count').fill('4');await page.locator('#iw-tabs').selectOption('jigsaw');await page.locator('#iw-explode').uncheck();
-  await page.locator('#iw-generate-cuts').click();await expect(page.locator('#iw-to-download')).toBeEnabled();
+  await page.locator('#count').fill('4');await page.locator('#tabStyle').selectOption('jigsaw');await page.locator('#iw-explode').uncheck();
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');await expect(page.locator('#iw-to-download')).toBeEnabled();
   await page.locator('#iw-to-download').click();await expect(page.locator('#iw-download')).toBeVisible({timeout:30000});
   await expect(page.locator('.iw-controls')).toContainText('explosion off');
   const event=page.waitForEvent('download');await page.locator('#iw-download').click();const download=await event;
@@ -94,4 +134,86 @@ test('mobile workshop fits the screen and Back cancels model generation',async({
   await expect(page.locator('#iw-to-colors')).toBeEnabled();
   await expect(page.locator('#iw-file-name')).toHaveText('four-colors.png');
   await page.locator('#iw-to-colors').click();await expect(page.locator('#iw-to-model')).toBeEnabled();
+});
+
+test('portrait composition supports smaller images, AMS padding and high detail through picture-layout export', async ({ page }) => {
+  test.setTimeout(90000); await upload(page);
+  await page.locator('#iw-aspect').selectOption('9:16'); await page.locator('#iw-size').selectOption('128');
+  await expect(page.locator('#iw-dimensions')).toHaveText('72 × 128 mm');
+  await page.locator('#iw-detail').selectOption('ultra'); await expect(page.locator('#iw-layer-info')).toContainText('360 × 640');
+  await page.locator('#iw-detail').selectOption('high'); await expect(page.locator('#iw-layer-info')).toContainText('180 × 320');
+  await page.locator('#iw-fit-image').click();
+  expect(Number(await page.locator('#iw-zoom').inputValue())).toBeLessThan(1);
+  await page.locator('#iw-fill').selectOption('2'); await page.locator('#iw-to-colors').click();
+  const fill = await page.locator('#iw-color-2').inputValue();
+  const preview = await page.locator('#iw-color-preview').evaluate((node: HTMLCanvasElement) => ({ width: node.width, height: node.height, pixel: [...node.getContext('2d')!.getImageData(0, 0, 1, 1).data] }));
+  expect(preview.width).toBe(180); expect(preview.height).toBe(320);
+  expect(preview.pixel.slice(0, 3)).toEqual([1, 3, 5].map(i => parseInt(fill.slice(i, i + 2), 16)));
+  await page.screenshot({ path: 'artifacts/image-portrait-padding.png', fullPage: true });
+  await page.locator('#iw-to-model').click(); await page.locator('#iw-to-cuts').click();
+  await page.locator('#count').fill('4'); await expect(page.locator('#status-text')).toHaveText('Geometry ready'); await expect(page.locator('#iw-to-download')).toBeEnabled();
+  await page.locator('#iw-to-download').click(); await expect(page.locator('#iw-layout')).toBeVisible();
+  await page.locator('#iw-layout').selectOption('picture'); await expect(page.locator('#iw-status')).toHaveText('Model verified. Ready to download.');
+  await expect(page.locator('#iw-layout')).toHaveValue('picture'); await expect(page.locator('#iw-error')).toBeHidden();
+  const event = page.waitForEvent('download'); await page.locator('#iw-download').click(); const download = await event;
+  const manifest = JSON.parse(strFromU8(unzipSync(await readFile((await download.path())!))['Metadata/puzzle.json']));
+  expect(manifest.width).toBe(72); expect(manifest.height).toBe(128); expect(manifest.layout).toBe('picture'); expect(manifest.minimumPieceGap).toBe(2.2);
+  expect(manifest.sourceGrid).toEqual({ width: 180, height: 320 });
+  await page.screenshot({ path: 'artifacts/image-picture-layout.png', fullPage: true });
+  await page.locator('#iw-layout').selectOption('packed'); await expect(page.locator('#iw-status')).toHaveText('Model verified. Ready to download.');
+  await expect(page.locator('#iw-layout')).toHaveValue('packed');
+});
+
+test('SVG curves, holes, transforms and paint order convert directly to closed multicolor 3MF', async ({ page }) => {
+  test.setTimeout(90000); await page.goto('./'); 
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 160 90"><rect x="10" y="20" width="160" height="90" fill="#ffffff"/><g transform="translate(15 25)"><circle cx="35" cy="35" r="27" fill="#000000"/><path fill="#C12E1F" fill-rule="evenodd" d="M70 5H140V65H70Z M85 20V50H125V20Z"/><path fill="#0A2989" d="M0 65C20 20 40 110 60 65L60 80H0Z"/></g></svg>`;
+  await page.locator('#iw-file').setInputFiles({ name: 'vector.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+  await expect(page.locator('#iw-status')).toHaveText('Image ready.'); await expect(page.locator('#iw-processing')).toHaveValue('vector');
+  await expect(page.locator('#iw-detail')).toBeHidden(); await page.locator('#iw-size').selectOption('128');
+  await page.locator('#iw-zoom').fill('0.8'); await page.locator('#iw-to-colors').click();
+  await expect(page.locator('svg#iw-color-preview')).toBeVisible(); await expect(page.locator('svg#iw-color-preview path')).toHaveCount(4);
+  await page.locator('#iw-to-model').click(); await expect(page.locator('#iw-to-cuts')).toBeVisible({ timeout: 30000 });
+  await page.locator('#iw-to-cuts').click(); await page.locator('#count').fill('4'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await expect(page.locator('#iw-to-download')).toBeEnabled(); await page.locator('#iw-to-download').click();
+  await page.locator('#iw-layout').selectOption('picture'); await expect(page.locator('#iw-status')).toHaveText('Model verified. Ready to download.');
+  const event = page.waitForEvent('download'); await page.locator('#iw-download').click(); const download = await event;
+  const files = unzipSync(await readFile((await download.path())!)), manifest = JSON.parse(strFromU8(files['Metadata/puzzle.json']));
+  expect(manifest.source).toBe('vector'); expect(manifest.sourceGrid).toBeUndefined(); expect(manifest.layout).toBe('picture'); expect(manifest.pieceIds).toHaveLength(4);
+  expect(strFromU8(files['3D/3dmodel.model'])).toContain('<mesh>');
+  await page.screenshot({ path: 'artifacts/image-svg-picture.png', fullPage: true });
+});
+
+test('SVG raster alternative explains unsupported vector features and rejects linked content', async ({ page }) => {
+  await page.goto('./'); 
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><defs><linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="160" height="90" fill="url(#g)"/></svg>`;
+  await page.locator('#iw-file').setInputFiles({ name: 'gradient.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+  await expect(page.locator('#iw-status')).toHaveText('Image ready.'); await expect(page.locator('#iw-processing')).toHaveValue('raster');
+  await expect(page.locator('#iw-vector-info')).toContainText('raster mode');
+  await page.locator('#iw-to-colors').click(); await expect(page.locator('canvas#iw-color-preview')).toBeVisible(); await page.locator('#iw-back').click();
+  const linked = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><image href="https://example.com/file.png" width="100" height="100"/></svg>`;
+  await page.locator('#iw-file').setInputFiles({ name: 'linked.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(linked) });
+  await expect(page.locator('#iw-error')).toContainText('self-contained SVG');
+});
+
+test('full-size picture overview spans plates while ZIP exports keep each spatial group on its plate', async ({ page }) => {
+  test.setTimeout(90000); await upload(page);
+  await page.locator('#iw-to-colors').click(); await page.locator('#iw-to-model').click(); await page.locator('#iw-to-cuts').click();
+  await page.locator('#count').fill('4'); await expect(page.locator('#status-text')).toHaveText('Geometry ready'); await expect(page.locator('#iw-to-download')).toBeEnabled();
+  await page.locator('#iw-to-download').click(); await page.locator('#iw-layout').selectOption('picture');
+  await expect(page.locator('#iw-status')).toHaveText('Model verified. Ready to download.');
+  await expect(page.locator('#iw-plate')).toHaveValue('-1'); await expect(page.locator('#iw-viewer canvas')).toBeVisible();
+  await page.screenshot({ path: 'artifacts/image-picture-overview.png', fullPage: true });
+  await page.locator('#iw-plate').selectOption('0'); await expect(page.locator('#iw-viewer canvas')).toBeVisible();
+  const event = page.waitForEvent('download'); await page.locator('#iw-download').click(); const download = await event;
+  expect(download.suggestedFilename()).toBe('image-puzzle-plates.zip');
+  const files = unzipSync(await readFile((await download.path())!)), plates = Object.keys(files).filter(name => name.endsWith('.3mf'));
+  expect(plates.length).toBeGreaterThan(1); const ids: number[] = [];
+  for (const plate of plates) {
+    const contents = unzipSync(files[plate]), manifest = JSON.parse(strFromU8(contents['Metadata/puzzle.json']));
+    expect(manifest.layout).toBe('picture'); ids.push(...manifest.pieceIds);
+    for (const vertex of strFromU8(contents['3D/3dmodel.model']).matchAll(/<vertex x="([^"]+)" y="([^"]+)"/g)) {
+      for (const value of vertex.slice(1).map(Number)) { expect(value).toBeGreaterThanOrEqual(-.00001); expect(value).toBeLessThanOrEqual(256.00001); }
+    }
+  }
+  expect(ids.sort()).toEqual([1, 2, 3, 4]);
 });

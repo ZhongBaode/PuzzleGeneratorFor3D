@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 test('unavailable controls hide and optional switches retain their values', async ({ page }) => {
-  await page.goto('./');
+  await page.goto('./?mode=svg');
   await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await expect(page.locator('#jitter')).toBeHidden();
   await expect(page.locator('#pieceSize')).toBeHidden();
@@ -27,7 +27,7 @@ test('unavailable controls hide and optional switches retain their values', asyn
 });
 
 test('target piece size updates counts and survives refresh', async ({ page }) => {
-  await page.goto('./');
+  await page.goto('./?mode=svg');
   await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('#sizingMode').selectOption('size');
   await expect(page.locator('#stat-count')).toHaveText('20');
@@ -50,7 +50,7 @@ test('target piece size updates counts and survives refresh', async ({ page }) =
 });
 
 test('seam curvature works independently of locked grid jitter and survives refresh',async({page})=>{
-  await page.goto('./');await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg');await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await expect(page.locator('#jitter')).toBeDisabled();await expect(page.locator('#seamCurvature')).toBeEnabled();
   await page.locator('#tabStyle').selectOption('none');await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   const straight=await page.locator('#drawing').innerHTML();
@@ -66,7 +66,7 @@ test('seam curvature works independently of locked grid jitter and survives refr
 });
 
 test('tab sliders follow geometry and allow larger rounded tabs',async({page})=>{
-  await page.goto('./'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('[data-count="4"]').click(); await page.locator('#width').fill('31'); await page.locator('#height').fill('31');
   await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await expect(page.locator('[data-slider="tabSize"]')).toHaveAttribute('max','3.64');
@@ -87,7 +87,7 @@ test('tab sliders follow geometry and allow larger rounded tabs',async({page})=>
 });
 
 test('Bambu cutting mask exports gap fills, preserves holes, and rejects zero width', async ({page})=>{
-  await page.goto('./'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('#exportColors').check(); await page.locator('#exportLabels').check();
   await page.locator('#exportMode').selectOption('mask');
   await expect(page.locator('#view-mask')).toHaveAttribute('aria-pressed','true');
@@ -120,7 +120,7 @@ test('Bambu cutting mask exports gap fills, preserves holes, and rejects zero wi
   await expect(page.locator('#exportMode')).toHaveValue('mask');
 });
 test('custom fit values persist, exact gaps highlight failures, and SVG colors match', async ({page}) => {
-  await page.goto('./'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('#customFits').check();
   await page.locator('#fitSuperTight').fill('0.07'); await page.locator('#fitTight').fill('0.21'); await page.locator('#fitLoose').fill('0.42');
   await page.locator('[data-fit="0.15"]').click(); await expect(page.locator('#clearance')).toHaveValue('0.21');
@@ -146,7 +146,7 @@ test('custom fit values persist, exact gaps highlight failures, and SVG colors m
 });
 test('local app: live controls, matching exports, errors and mobile layout', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
-  await page.goto('./'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await expect(page.locator('#stat-count')).toHaveText('25');
   await expect(page.locator('#distribution')).toBeDisabled();
   await page.screenshot({ path: 'artifacts/workshop-desktop.png', fullPage: true });
@@ -185,7 +185,7 @@ test('local app: live controls, matching exports, errors and mobile layout', asy
 });
 
 test('presets persist and support rename, update, duplicate, import and delete', async ({ page }) => {
-  await page.goto('./'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('#preset-name').fill('My saved puzzle'); await page.locator('#save-preset').click();
   await expect(page.locator('#preset-select option:checked')).toHaveText('My saved puzzle');
   await page.reload(); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
@@ -208,7 +208,7 @@ test('presets persist and support rename, update, duplicate, import and delete',
 });
 
 test('aspect lock, custom rows, random sizes and both SVG modes', async ({ page }) => {
-  await page.goto('./'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('#aspectLock').check(); await page.locator('#width').fill('300');
   await expect(page.locator('#height')).toHaveValue('240'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('#width').fill(''); await expect(page.locator('#error')).toBeVisible();
@@ -230,7 +230,7 @@ test('aspect lock, custom rows, random sizes and both SVG modes', async ({ page 
 });
 
 test('rounded jigsaw tabs export and persist with a high-contrast monochrome preview', async ({ page }) => {
-  await page.goto('./'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('#tabStyle').selectOption('jigsaw');
   await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   await page.locator('#colors').uncheck(); await page.locator('#numbers').check();
@@ -267,7 +267,7 @@ test('rounded jigsaw tabs export and persist with a high-contrast monochrome pre
 });
 
 test('numeric sliders, individual resets, fit suggestions and small-pattern clearance', async ({ page }) => {
-  await page.goto('./'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
   expect(await page.locator('[data-slider]').count()).toBe(await page.locator('input[type=number][data-setting]').count());
   await page.locator('#width').fill('30'); await page.locator('#height').fill('30');
   await page.locator('#clearance').fill('3');

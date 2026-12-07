@@ -32,7 +32,7 @@ export function exportPlate(model: Model, plate: number): Uint8Array {
       filament_colour: model.palette, filament_type: ['PLA', 'PLA', 'PLA', 'PLA'], filament_diameter: ['1.75', '1.75', '1.75', '1.75'],
       nozzle_diameter: [String(model.nozzle)], layer_height: String(model.layer), initial_layer_print_height: String(model.layer),
     })),
-    'Metadata/puzzle.json': strToU8(JSON.stringify({ generator: 'Puzzle Foundry', units: 'mm', width: model.width, height: model.height, nozzle: model.nozzle, layerHeight: model.layer, backingLayers: 7, imageLayers: 3, backingSlot: model.backing + 1, palette: model.palette, clearance: model.clearance, extraSpacing: model.exploded ? 2 : 0, minimumPackedGap: model.spacing, plate: plate + 1, plates: model.plates, pieceIds: model.pieces.filter(p => p.plate === plate).map(p => p.id + 1) })),
+    'Metadata/puzzle.json': strToU8(JSON.stringify({ generator: 'Puzzle Foundry', units: 'mm', width: model.width, height: model.height, nozzle: model.nozzle, layerHeight: model.layer, backingLayers: 7, imageLayers: 3, backingSlot: model.backing + 1, palette: model.palette, source: model.source, sourceGrid: model.sourceGrid, layout: model.layout, clearance: model.clearance, extraSpacing: model.exploded ? 2 : 0, minimumPieceGap: model.spacing, minimumPackedGap: model.layout === 'packed' ? model.spacing : undefined, plate: plate + 1, plates: model.plates, pieceIds: model.pieces.filter(p => p.plate === plate).map(p => p.id + 1) })),
   });
 }
 export function exportModel(model: Model) {

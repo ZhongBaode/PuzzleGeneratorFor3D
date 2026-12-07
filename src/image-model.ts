@@ -1,13 +1,15 @@
 import libtess from 'libtess';
 const { GluTesselator, gluEnum, primitiveType, windingRule } = libtess;
 import { area, booleanPaths, type Pattern, type Point } from './geometry';
+import type { VectorImage } from './image-vector';
+import { updateLayout, type PieceLayout } from './image-layout';
 
 export interface Raster { width: number; height: number; labels: Uint8Array }
 export interface Mesh { vertices: number[]; triangles: number[] }
 export interface Solid { mesh: Mesh; slot: number; name: string }
-export interface ModelPiece { id: number; solids: Solid[]; bounds: Bounds; x: number; y: number; plate: number }
+export interface ModelPiece { id: number; solids: Solid[]; bounds: Bounds; x: number; y: number; plate: number; overviewX?: number; overviewY?: number }
 export interface Bounds { x: number; y: number; width: number; height: number }
-export interface Model { pieces: ModelPiece[]; plates: number; width: number; height: number; layer: number; nozzle: number; clearance: number; exploded: boolean; spacing: number; palette: string[]; backing: number }
+export interface Model { pieces: ModelPiece[]; plates: number; width: number; height: number; layer: number; nozzle: number; clearance: number; exploded: boolean; layout: PieceLayout; source: 'raster' | 'vector'; sourceGrid?: { width: number; height: number }; spacing: number; palette: string[]; backing: number }
 export { basicSwatches, rgb, nearest, detectPalette, rasterSize, mapRaster } from './image-colors';
 // Merge identical horizontal runs vertically before polygon union; this preserves every classified pixel.
 export function colorRegions(r: Raster, width: number, height: number): Point[][][] {
@@ -168,10 +170,27 @@ export function packPieces(pieces: ModelPiece[], bed: number, gap: number, explo
   }
   return plates.length;
 }
-export function buildModel(raster: Raster, pattern: Pattern, palette: string[], backing: number, nozzle: number, exploded: boolean, bed = 256): Model {
+export function vectorRegions(image: VectorImage, width: number, height: number): Point[][][] {
+  const canvas: Point[] = [[0, 0], [width, 0], [width, height], [0, height]];
+  const regions: Point[][][] = [[], [], [], []]; regions[image.background] = [canvas];
+  for (const layer of image.layers) {
+    const clipped = booleanPaths(layer.paths, [canvas], 'intersection'); if (!clipped.length) continue;
+    // SVG paint order: each new opaque shape replaces all colors underneath it.
+    for (let slot = 0; slot < 4; slot++) regions[slot] = booleanPaths(regions[slot], clipped, 'difference');
+    regions[layer.slot] = booleanPaths([...regions[layer.slot], ...clipped], [], 'union');
+  }
+  return regions;
+}
+export function arrangeModel(model: Model, pattern: Pattern, layout: PieceLayout, bed = 256) {
+  updateLayout(model, pattern, layout, bed);
+  if (layout !== 'picture') model.plates = packPieces(model.pieces, bed, model.spacing, model.exploded, model.height);
+  return model;
+}
+export function buildModel(raster: Raster | VectorImage, pattern: Pattern, palette: string[], backing: number, nozzle: number, exploded: boolean | PieceLayout, bed = 256): Model {
   const { width, height, clearance } = pattern.settings, layer = nozzle === .2 ? .1 : .2;
   if (palette.length !== 4 || !Number.isInteger(backing) || backing < 0 || backing > 3 || ![.2, .4].includes(nozzle)) throw new Error('Invalid model options.');
-  const regions = colorRegions(raster, width, height), pieces: ModelPiece[] = [];
+  const vector = 'kind' in raster && raster.kind === 'vector';
+  const regions = vector ? vectorRegions(raster, width, height) : colorRegions(raster as Raster, width, height), pieces: ModelPiece[] = [];
   for (const p of pattern.pieces) {
     const b = bounds(p.outline), solids: Solid[] = [];
     const backingMesh = extrude([p.outline], 0, 7 * layer);
@@ -187,8 +206,7 @@ export function buildModel(raster: Raster, pattern: Pattern, palette: string[], 
     if (Math.abs(topVolume - expectedArea * 3 * layer) > Math.max(.02, expectedArea * .0001)) throw new Error('Color coverage check failed. Try a different crop or nozzle.');
     pieces.push({ id: p.id, solids, bounds: b, x: 0, y: 0, plate: 0 });
   }
-  const spacing = exploded ? 2 + clearance : 0;
-  const plates = packPieces(pieces, bed, spacing, exploded, height);
-  return { pieces, plates, width, height, layer, nozzle, clearance, exploded, spacing, palette, backing };
+  const layout = typeof exploded === 'boolean' ? exploded ? 'packed' : 'assembled' : exploded;
+  return arrangeModel({ pieces, plates: 1, width, height, layer, nozzle, clearance, exploded: false, layout, source: vector ? 'vector' : 'raster', sourceGrid: vector ? undefined : { width: (raster as Raster).width, height: (raster as Raster).height }, spacing: 0, palette, backing }, pattern, layout, bed);
 }
 export { positionedVertices } from './image-placement';

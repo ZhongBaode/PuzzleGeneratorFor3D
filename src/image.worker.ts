@@ -1,9 +1,11 @@
 import { generateWithClearance } from './geometry';
-import { buildModel } from './image-model';
+import { buildModel, arrangeModel } from './image-model';
 import { exportModel, exportObj } from './image-export';
 self.onmessage = ({ data }) => {
   try {
-    if (data.action === 'export') {
+    if (data.action === 'arrange') {
+      self.postMessage({ id: data.id, model: arrangeModel(data.model, data.pattern, data.layout) });
+    } else if (data.action === 'export') {
       const result = data.format === 'obj' ? exportObj(data.model) : exportModel(data.model); self.postMessage({ id: data.id, result }, { transfer: [result.bytes.buffer] });
     } else {
       const pattern = generateWithClearance(data.settings);

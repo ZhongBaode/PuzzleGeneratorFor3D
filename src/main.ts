@@ -128,6 +128,7 @@ let aspectRatio = settings.width / settings.height;
 let presets: Preset[] = [];
 try { presets = readPresets(); } catch { storageWarning = 'Preset storage is unavailable or invalid. Export JSON to keep a backup.'; }
 let pattern: Pattern | undefined;
+let imageEditor: { width: number; height: number; image: string } | undefined;
 let diagnostic: Diagnostic | undefined;
 let valid = false, timer: ReturnType<typeof setTimeout>, requestId = 0;
 const worker = new Worker(new URL('./geometry.worker.ts', import.meta.url), { type: 'module' });
@@ -137,6 +138,7 @@ let lastDimensions = '';
 
 function toast(message: string) { const t = $('#toast'); t.textContent = message; t.hidden = false; setTimeout(() => { t.hidden = true; }, 4200); }
 function syncControls() {
+  for (const key of ['width', 'height', 'aspectLock']) $<HTMLInputElement>(`#${key}`).disabled = false;
   for (const input of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setting]')) {
     const value = settings[input.dataset.setting as keyof Settings];
     if (input instanceof HTMLInputElement && input.type === 'checkbox') input.checked = value as boolean;
@@ -201,6 +203,15 @@ function syncNumericControls() {
   $('#tab-limit-hint').hidden = settings.tabStyle === 'none';
   $('#random-range').hidden = settings.tabStyle === 'none' || !settings.randomTabs;
   $('#custom-fit-values').hidden = !settings.customFits;
+  if (imageEditor) {
+    for (const key of ['width', 'height', 'aspectLock']) {
+      const input = $<HTMLInputElement>(`#${key}`);
+      input.disabled = true; input.closest<HTMLElement>('.field, .toggle')!.hidden = true;
+    }
+    $<HTMLElement>('#width').closest<HTMLElement>('.two-col')!.hidden = true;
+  } else {
+    for (const key of ['width', 'height', 'aspectLock']) $<HTMLInputElement>(`#${key}`).disabled = false;
+  }
   for (const slider of document.querySelectorAll<HTMLInputElement>('[data-slider]')) {
     const key = slider.dataset.slider as keyof Settings;
     const input = $<HTMLInputElement>(`#${key}`);
@@ -239,6 +250,8 @@ function showError(message: string, detail?: Diagnostic) {
   render(); if (detail) fit();
 }
 function schedule() {
+  const confirmCuts = document.querySelector<HTMLButtonElement>('#iw-to-download'); if (confirmCuts && imageEditor) confirmCuts.disabled = true;
+  if (imageEditor) { settings.width = imageEditor.width; settings.height = imageEditor.height; settings.aspectLock = false; }
   clearTimeout(timer); ++requestId; setBusy();
   timer = setTimeout(() => {
     try { const checked = validateSettings(settings); worker.postMessage({ id: requestId, settings: checked }); }
@@ -251,6 +264,7 @@ worker.onmessage = ({ data }) => {
   diagnostic = undefined;
   document.querySelectorAll('[aria-invalid]').forEach(el => el.removeAttribute('aria-invalid'));
   pattern = data.pattern; valid = true;
+  const confirmCuts = document.querySelector<HTMLButtonElement>('#iw-to-download'); if (confirmCuts && imageEditor) confirmCuts.disabled = false;
   syncNumericControls();
   if (settings.clearance !== pattern!.settings.clearance) {
     settings.clearance = pattern!.settings.clearance;
@@ -286,7 +300,8 @@ function render() {
   const p = pattern, s = p.settings, maskView = settings.previewMode === 'mask', pieces = settings.previewMode !== 'cut';
   const lineColor = settings.colors ? '#324e40' : '#000000';
   $('#mode-note').textContent = pieces ? `Closed outlines · ${s.clearance} mm gap` : 'Nominal seams · no clearance';
-  let markup = '';
+  let markup = imageEditor ? `<image class="puzzle-source-image" href="${escapeXml(imageEditor.image)}" width="${s.width}" height="${s.height}" preserveAspectRatio="none"/>` : '';
+  if (imageEditor) markup += '<g class="image-puzzle-overlay">';
   for (const piece of p.pieces) markup += `<path class="piece-fill" d="${pathData(pieces ? piece.outline : piece.nominal)}" fill="${settings.colors ? palette[piece.id % palette.length] : '#ffffff'}" ${pieces ? `stroke="${lineColor}" stroke-width="${settings.strokeWidth}"` : 'stroke="none"'}><title>Piece ${piece.id + 1}</title></path>`;
   if (!pieces) {
     markup += `<g class="preview-cut-lines" fill="none" stroke="${lineColor}" stroke-width="${settings.strokeWidth}" stroke-linejoin="miter"><path d="M0 0H${s.width}V${s.height}H0Z"/>`;
@@ -296,6 +311,7 @@ function render() {
   if (maskView && !cuttingMaskError(p)) markup += `<path class="mask-preview" d="${cuttingMask(p).map(points => pathData(points)).join(' ')}" fill="#e05246" fill-rule="evenodd" stroke="none"/>`;
   if (maskView) $('#mode-note').textContent = cuttingMaskError(p) || `Red = material removed · ${s.clearance} mm gap`;
   if (settings.numbers) for (const piece of p.pieces) markup += `<text class="piece-number" x="${piece.center[0]}" y="${piece.center[1]}" text-anchor="middle" dominant-baseline="central" font-size="${Math.min(4, Math.sqrt(s.width * s.height / p.pieces.length) / 7)}" fill="${settings.colors ? '#3d5143' : '#000000'}">${piece.id + 1}</text>`;
+  if (imageEditor) markup += '</g>';
   const offset = Math.min(s.width, s.height) * 0.08, textSize = offset * 0.4;
   markup += `<g class="dimension-lines" fill="none" stroke="#89968b" stroke-width="${offset * .035}"><path d="M0 ${-offset * .5}V${-offset * 1.5} M${s.width} ${-offset * .5}V${-offset * 1.5} M0 ${-offset}H${s.width}"/><path d="M${-offset * .5} 0H${-offset * 1.5} M${-offset * .5} ${s.height}H${-offset * 1.5} M${-offset} 0V${s.height}"/></g><g fill="#718074" font-family="monospace" font-size="${textSize}"><text x="${s.width / 2}" y="${-offset * 1.35}" text-anchor="middle">${s.width} mm</text><text transform="translate(${-offset * 1.35},${s.height / 2}) rotate(-90)" text-anchor="middle">${s.height} mm</text></g>`;
   $('#drawing').innerHTML = markup;
@@ -410,4 +426,37 @@ for (const id of ['close-guide', 'close-guide-bottom']) $(`#${id}`).addEventList
 syncControls(); refreshPresets(); schedule();
 if (storageWarning) toast(storageWarning);
 
-$('#image-workshop').addEventListener('click', async () => { const { openImageWorkshop } = await import('./image-workshop'); openImageWorkshop({ ...settings }); });
+function mountImagePuzzleEditor(controls: HTMLElement, preview: HTMLElement, initial: Settings, image: string) {
+  const previous = { ...settings };
+  const panel = $('.settings-panel'), workspacePreview = $('.preview-panel');
+  const panelHome = document.createComment('puzzle settings'), previewHome = document.createComment('puzzle preview');
+  panel.before(panelHome); workspacePreview.before(previewHome);
+  controls.append(panel); preview.append(workspacePreview);
+  imageEditor = { width: initial.width, height: initial.height, image };
+  settings = { ...initial, previewMode: 'pieces' }; aspectRatio = initial.width / initial.height;
+  const svgButton = document.createElement('button'); svgButton.className = 'secondary'; svgButton.textContent = 'Download pattern SVG';
+  svgButton.onclick = () => { if (valid) $<HTMLButtonElement>('#download').click(); else toast('Wait for valid geometry before downloading.'); };
+  controls.append(svgButton);
+  document.body.classList.add('editing-image-cuts');
+  syncControls(); schedule(); requestAnimationFrame(fit);
+  return {
+    getSettings() { return { ...settings }; },
+    getPattern() {
+      if (!valid || !pattern || pattern.settings.width !== initial.width || pattern.settings.height !== initial.height) throw new Error('Wait for a valid cut preview before confirming. Adjust any settings marked red.');
+      return structuredClone(pattern);
+    },
+    dispose() {
+      panelHome.replaceWith(panel); previewHome.replaceWith(workspacePreview); svgButton.remove();
+      imageEditor = undefined; document.body.classList.remove('editing-image-cuts');
+      settings = previous; aspectRatio = previous.width / previous.height; syncControls(); schedule();
+    },
+  };
+}
+async function startImageWorkflow() {
+  if (document.querySelector('.image-workshop')) return;
+  const { openImageWorkshop } = await import('./image-workshop'); openImageWorkshop({ ...settings }, mountImagePuzzleEditor);
+  const dialog = $<HTMLDialogElement>('.image-workshop'); dialog.classList.add('main-image-workflow');
+  const close = $<HTMLButtonElement>('#iw-close'); close.textContent = 'SVG-only mode'; close.setAttribute('aria-label', 'Switch to SVG-only mode');
+}
+$('#image-workshop').addEventListener('click', () => { void startImageWorkflow(); });
+if (new URLSearchParams(location.search).get('mode') !== 'svg') void startImageWorkflow();

@@ -1,4 +1,5 @@
 import type { Raster } from './image-model';
+import type { Detail } from './image-composition';
 
 export const basicSwatches = [
   ['Jade White', '#FFFFFF'], ['Black', '#000000'], ['Gray', '#8E9089'], ['Silver', '#A6A9AA'],
@@ -38,10 +39,19 @@ export function detectPalette(data: Uint8ClampedArray): string[] {
   }
   return centers.map(hex);
 }
-export function rasterSize(width: number, nozzle: number) {
-  // At least two nozzle diameters per pixel; cap complexity without promising sub-nozzle detail.
-  const columns = Math.max(16, Math.min(384, Math.floor(width / (2 * nozzle) / 16) * 16));
-  return { width: columns, height: columns * 9 / 16 };
+export function rasterSize(width: number, nozzle: number, height = width * 9 / 16, detail: Detail = 'standard') {
+  const factor = { standard: 1, high: 2, ultra: 4 }[detail];
+  const edge = Math.max(width, height);
+  const pixels = Math.max(16, Math.min(384 * factor, Math.floor(edge / (2 * nozzle) * factor / 16) * 16));
+  return { width: Math.max(1, Math.round(pixels * width / edge)), height: Math.max(1, Math.round(pixels * height / edge)) };
+}
+// Choose the palette entry closest to the most common color along the image border.
+export function suggestedBackground(data: Uint8ClampedArray, width: number, height: number, colors: string[]) {
+  const border: number[] = [];
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (!x || !y || x === width - 1 || y === height - 1) {
+    const i = (y * width + x) * 4; border.push(...data.slice(i, i + 4));
+  }
+  return nearest(rgb(detectPalette(new Uint8ClampedArray(border))[0]), colors.map(rgb));
 }
 export function mapRaster(data: Uint8ClampedArray, width: number, height: number, colors: string[]): Raster {
   if (data.length !== width * height * 4 || colors.length !== 4 || colors.some(c => !/^#[0-9a-f]{6}$/i.test(c))) throw new Error('Invalid image or four-color palette.');

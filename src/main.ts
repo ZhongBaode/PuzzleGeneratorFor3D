@@ -61,6 +61,7 @@ $('#app').innerHTML = `
         ${number('waveCycles','Wave cycles',.5,2,.25)}
         <p class="hint" id="curvature-description">Bends internal seams independently of grid jitter, including rectangular and Poisson patterns. 0 keeps straight seams. Bends are seeded and limited to available space; the outer border stays straight.</p>
         <p class="hint" id="curve-hint"></p>
+        <div class="two-col">${number('knobOffsetX','Knob position variation X',0,1000,.1,'mm')}${number('knobOffsetY','Knob position variation Y',0,1000,.1,'mm')}</div><p class="hint">Maximum seeded displacement along each shared edge. The limit follows the base piece size; each connector is additionally constrained by its shape, neighboring pieces, and a corner buffer. Zero keeps its usual position.</p>
         ${toggle('variationBeta', 'Beta · subtle piece variations')}
         <div id="variation-controls">${number('variationStrength','Variation strength',1,100,1,'%')}<div id="connector-tools"></div><p class="hint">Long, round and slightly off-center profiles have comparable head sizes. Toggle individual variants or edit a copy. The former comma hooks have been replaced with gently offset bases.</p>${knobFamilies.map(f=>`${toggle(f.enabled,f.name+' connectors')}${number(f.weight,'Relative connector weight',0,100,1)}<div class="connector-gallery" data-knob-gallery="${f.id}"></div>`).join('')}${toggle('randomNecks','Randomize connector necks')}<div id="neck-controls"><p class="hint">1× keeps the profile’s neck. Width, height and roundness are varied independently, once per shared connection. Unsafe narrow necks are rejected.</p><div class="two-col">${number('neckWidthMin','Minimum neck width',.7,1.3,.01,'×')}${number('neckWidthMax','Maximum neck width',.7,1.3,.01,'×')}</div><div class="two-col">${number('neckHeightMin','Minimum neck height',.75,1.25,.01,'×')}${number('neckHeightMax','Maximum neck height',.75,1.25,.01,'×')}</div><div class="two-col">${number('neckRadiusMin','Minimum neck roundness',.65,1.35,.01,'×')}${number('neckRadiusMax','Maximum neck roundness',.65,1.35,.01,'×')}</div></div><p class="hint">Interior pieces usually have two outward connectors; zero through four is possible. Edge pieces have fewer connections and straight borders. Fit checks ignore colors and do not guarantee printed fit.</p><div id="profile-summary"></div><p class="hint" id="fit-check-summary"></p><button type="button" id="retry-variation" class="secondary">New seed & retry</button></div>
         <button type="button" id="cancel-pattern" class="secondary" hidden>Stop pattern generation</button>
@@ -258,6 +259,14 @@ function syncNumericControls() {
   for (const slider of document.querySelectorAll<HTMLInputElement>('[data-slider]')) {
     const key = slider.dataset.slider as keyof Settings;
     const input = $<HTMLInputElement>(`#${key}`);
+    if (key === 'knobOffsetX' || key === 'knobOffsetY') {
+      const grid = layout(settings);
+      const spacing = key === 'knobOffsetX' ? settings.width / grid.columns : settings.height / grid.rows;
+      const maximum = Math.max(0, Math.floor((spacing / 2 - Math.max(.5, spacing * .05)) * 10) / 10);
+      slider.max = String(maximum); input.max = slider.max;
+      if (Number.isFinite(settings[key]) && settings[key] > maximum) { settings[key] = maximum; input.value = String(maximum); }
+      slider.title = `Up to ${maximum} mm for the base piece size; individual edges may allow less`;
+    }
     if (['tabSize', 'tabMin', 'tabMax'].includes(key)) {
       const capacity = pattern?.tabCapacity;
       // Random minimum must fit every seam; maximum/depth may be capped per seam.

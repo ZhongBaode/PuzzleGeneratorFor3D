@@ -15,6 +15,7 @@ export interface Settings {
   mixH2: boolean; mixH4: boolean; mixCompatible: boolean; mixVoronoi: boolean; mixClassic: boolean;
   weightH2: number; weightH4: number; weightCompatible: number; weightVoronoi: number; weightClassic: number;
   variationBeta: boolean; variationStrength: number;
+  knobOffsetX: number; knobOffsetY: number;
   knobLong: boolean; knobRound: boolean; knobComma: boolean;
   weightLong: number; weightRound: number; weightComma: number;
   disabledVariants:string[]; customProfiles:CustomConnector[];
@@ -38,7 +39,7 @@ export const defaults: Settings = {
   sizingMode: 'count', pieceSize: 40,
   mixH2:true, mixH4:false, mixCompatible:true, mixVoronoi:false, mixClassic:false,
   weightH2:50, weightH4:0, weightCompatible:50, weightVoronoi:0, weightClassic:0,
-  variationBeta:false, variationStrength:35,
+  variationBeta:false, variationStrength:35, knobOffsetX:0, knobOffsetY:0,
   knobLong:true, knobRound:true, knobComma:true, weightLong:1, weightRound:1, weightComma:1,
   disabledVariants:[],customProfiles:[],randomNecks:false,neckWidthMin:.85,neckWidthMax:1.15,neckRadiusMin:.8,neckRadiusMax:1.2,neckHeightMin:.85,neckHeightMax:1.15,
   connectorPreviewId:'long-smooth',connectorPreviewDepth:4,
@@ -57,7 +58,7 @@ export function validateSettings(value: unknown): Settings {
   const s = { ...defaults, ...Object.fromEntries(Object.keys(defaults).filter(k => k in value).map(k => [k, (value as Record<string, unknown>)[k]])) } as Settings;
   const ranges: Partial<Record<keyof Settings, [number, number]>> = {
     width: [10, 2000], height: [10, 2000], count: [1, 500], rows: [1, 30], columns: [1, 30],
-    weightH2:[0,100], weightH4:[0,100], weightCompatible:[0,100], weightVoronoi:[0,100], weightClassic:[0,100], variationStrength:[1,100],
+    weightH2:[0,100], weightH4:[0,100], weightCompatible:[0,100], weightVoronoi:[0,100], weightClassic:[0,100], variationStrength:[1,100], knobOffsetX:[0,1000], knobOffsetY:[0,1000],
     weightLong:[0,100], weightRound:[0,100], weightComma:[0,100],
     neckWidthMin:[.7,1.3],neckWidthMax:[.7,1.3],neckRadiusMin:[.65,1.35],neckRadiusMax:[.65,1.35],neckHeightMin:[.75,1.25],neckHeightMax:[.75,1.25],
     seamCoverage:[0,100],seamMin:[0,20],seamMax:[0,20],waveCycles:[.5,2],

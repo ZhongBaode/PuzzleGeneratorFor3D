@@ -289,3 +289,20 @@ test('numeric sliders, individual resets, fit suggestions and small-pattern clea
   await page.locator('#colors').uncheck();
   await page.screenshot({ path:'artifacts/numeric-controls.png', fullPage:true });
 });
+
+
+test('knob position limits follow piece size and values persist', async ({page}) => {
+  await page.goto('./?mode=svg');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  const x=page.locator('[data-slider="knobOffsetX"]'), y=page.locator('[data-slider="knobOffsetY"]');
+  await expect(x).toHaveAttribute('max','18');
+  await expect(y).toHaveAttribute('max','14.4');
+  await x.fill('8');
+  await expect(page.locator('#knobOffsetX')).toHaveValue('8');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.reload();
+  await expect(page.locator('#knobOffsetX')).toHaveValue('8');
+  await page.locator('#width').fill('40');
+  await expect(x).toHaveAttribute('max','3.5');
+  await expect(page.locator('#knobOffsetX')).toHaveValue('3.5');
+});

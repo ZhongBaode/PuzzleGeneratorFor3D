@@ -82,3 +82,27 @@ test('profile selection respects enabled families, hard depth ranges, and physic
   }
   assert.ok(found,'A narrow edge should substitute an enabled round profile for an unsafe custom neck.');
 });
+
+
+test('knob position variation is seeded, bounded by the requested axis, and leaves corner buffers',()=>{
+  const base={...defaults,geometry:'rectangular' as const,gridMode:'manual' as const,rows:4,columns:4,tabStyle:'jigsaw' as const,clearance:0,knobOffsetX:8,knobOffsetY:0};
+  const centered=generate({...base,knobOffsetX:0}), moved=generate(base);
+  assert.deepEqual(moved.edges,generate(base).edges);
+  let changed=0;
+  for(let i=0;i<moved.edges.length;i++) {
+    const e=moved.edges[i], original=centered.edges[i];
+    if(e.cells.length!==2)continue;
+    const dx=e.b[0]-e.a[0],dy=e.b[1]-e.a[1],len=Math.hypot(dx,dy),ux=dx/len,uy=dy/len;
+    const delta=(e.points[1][0]-original.points[1][0])*ux+(e.points[1][1]-original.points[1][1])*uy;
+    if(Math.abs(delta)>1e-4)changed++;
+    assert.ok(Math.abs(delta)<=8.001);
+    if(Math.abs(dx)<1e-8)assert.ok(Math.abs(delta)<1e-4,'X should not move a vertical edge');
+    for(const p of e.points.slice(1,-1)) {
+      const along=(p[0]-e.a[0])*ux+(p[1]-e.a[1])*uy;
+      assert.ok(along>=Math.max(.5,len*.05)-.001 && along<=len-Math.max(.5,len*.05)+.001);
+    }
+  }
+  assert.ok(changed>0);
+  assert.equal(validateSettings({...defaults,knobOffsetX:3}).knobOffsetX,3);
+  assert.throws(()=>validateSettings({...defaults,knobOffsetY:-1}));
+});

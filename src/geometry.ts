@@ -217,6 +217,29 @@ function tabPoints(e: Edge, size: number, style: Settings['tabStyle'], sign: num
   }), e.b];
 }
 
+// Move a connector along its shared segment while keeping its complete outline
+// inside the neighboring reserved triangles and away from both segment ends.
+function varyConnectorPosition(edge: Edge, points: Point[], centers: Point[], s: Settings, attempt: number, index: number) {
+  const length=distance(edge.a,edge.b), u:Point=[(edge.b[0]-edge.a[0])/length,(edge.b[1]-edge.a[1])/length];
+  const random=seededRandom(`${s.seed}:position:${attempt}:${edge.id}:${index}`);
+  const requested=(2*random()-1)*s.knobOffsetX*u[0]+(2*random()-1)*s.knobOffsetY*u[1];
+  if (!requested || points.length<3) return {points, delta:0};
+  const buffer=Math.max(.5,s.clearance/2+.25,length*.05);
+  const inside=(delta:number)=>points.slice(1,-1).every(p=>{
+    const q:Point=[p[0]+u[0]*delta,p[1]+u[1]*delta];
+    const along=(q[0]-edge.a[0])*u[0]+(q[1]-edge.a[1])*u[1];
+    return along>=buffer && along<=length-buffer && edge.cells.some(id=>{
+      const tri=[edge.a,edge.b,centers[id]],orientation=Math.sign(cross(edge.a,edge.b,centers[id]));
+      return tri.every((a,i)=>cross(a,tri[(i+1)%3],q)*orientation>=-1e-8);
+    });
+  });
+  if (!inside(0)) return {points,delta:0};
+  let lo=0,hi=1;
+  for(let i=0;i<30;i++){const mid=(lo+hi)/2;if(inside(requested*mid))lo=mid;else hi=mid;}
+  const delta=requested*lo;
+  return {points:points.map((p,i):Point=>i===0||i===points.length-1?p:[snap(p[0]+u[0]*delta),snap(p[1]+u[1]*delta)]),delta};
+}
+
 function curveSeam(edge: Edge, centers: Point[], amplitude: number, sign: number, kind:'arc'|'wave'='arc',cycles=1) {
   const length = distance(edge.a, edge.b);
   const u: Point = [(edge.b[0]-edge.a[0])/length,(edge.b[1]-edge.a[1])/length];
@@ -367,7 +390,8 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
         const segment:Edge={...e,a:e.a.map((v,i)=>v+(e.b[i]-v)*k/count) as Point,b:e.a.map((v,i)=>v+(e.b[i]-v)*(k+1)/count) as Point};
         const placed=placeConnector(segment,centers,s,context.attempt||0,k,signs.get(e.id)!,e.requestedSize);
         if(!placed){tabIssues.push(new GeometryIssue('No enabled connector profile fits safely on this edge. Enable short/round connectors, reduce clearance or minimum depth, or use fewer/larger pieces.',e.cells,'clearance'));continue;}
-        parts.push(...placed.points.slice(1).map(p=>p.map(snap) as Point));flats.push(...placed.flats.map(([a,b]):[Point,Point]=>[a.map(snap) as Point,b.map(snap) as Point]));instances.push(placed.instance);
+        const shifted=varyConnectorPosition(segment,placed.points,centers,s,context.attempt||0,k), len=distance(segment.a,segment.b), ux=(segment.b[0]-segment.a[0])/len, uy=(segment.b[1]-segment.a[1])/len;
+        parts.push(...shifted.points.slice(1).map(p=>p.map(snap) as Point));flats.push(...placed.flats.map(([a,b]):[Point,Point]=>[[snap(a[0]+ux*shifted.delta),snap(a[1]+uy*shifted.delta)],[snap(b[0]+ux*shifted.delta),snap(b[1]+uy*shifted.delta)]]));placed.instance.position+=shifted.delta/len;instances.push(placed.instance);
       }
       e.points=parts;e.connectors=instances;e.flatSegments=flats;e.profile='jigsaw';e.knobCount=instances.length;
       e.outgoingCell=e.cells.find(id=>cross(e.a,e.b,centers[id])*signs.get(e.id)!<0);
@@ -387,7 +411,7 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
         const minimum=h!==undefined?Math.max(.65,(s.clearance+.5)/.8):minimumTabDepth({...s,tabStyle:style});
         if(size<minimum && h===undefined && !s.randomTabs) { plainSeams++; parts.push(segment.b); continue; }
         if(size<minimum || s.randomTabs&&size<s.tabMin-EPS) { tabIssues.push(new GeometryIssue('A seam cannot fit a safe tab at this piece size. Reduce tab minimum/clearance, use fewer pieces, or increase dimensions.',e.cells,s.randomTabs?'tabMin':'clearance')); continue; }
-        const points=tabPoints(segment,size,style,sign,h!==undefined);
+        const points=varyConnectorPosition(segment,tabPoints(segment,size,style,sign,h!==undefined),centers,s,context.attempt||0,k).points;
         parts.push(...points.slice(1)); sizes.push(size);
       }
       e.points=parts; e.size=sizes.length?Math.min(...sizes):0; e.knobCount=sizes.length; e.profile=style;
@@ -403,7 +427,7 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
     if (e.size + EPS < e.requestedSize) capped++;
     if (s.randomTabs && e.size + EPS < s.tabMin) { tabIssues.push(new GeometryIssue(`A seam cannot fit the minimum random tab size (${s.tabMin} mm). Lower the minimum, increase dimensions, or change the seed.`, e.cells, 'tabMin')); continue; }
     const direction=random()<.5?-1:1;
-    e.points = tabPoints(e, e.size, s.tabStyle, direction);
+    e.points = varyConnectorPosition(e,tabPoints(e, e.size, s.tabStyle, direction),centers,s,context.attempt||0,0).points;
     e.outgoingCell=e.cells.find(id=>cross(e.a,e.b,centers[id])*direction<0);
   }
   if (tabIssues.length) throw new GeometryIssue(tabIssues[0].message, [...new Set(tabIssues.flatMap(issue => issue.affected))], tabIssues[0].parameter);

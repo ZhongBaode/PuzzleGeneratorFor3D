@@ -1,15 +1,17 @@
 import libtess from 'libtess';
 const { GluTesselator, gluEnum, primitiveType, windingRule } = libtess;
-import { area, booleanPaths, type Pattern, type Point } from './geometry';
+import { area, booleanPaths, type Pattern, type Point, type Edge } from './geometry';
 import type { VectorImage } from './image-vector';
 import { updateLayout, type PieceLayout } from './image-layout';
+import { requireFitCheck } from './fit-check';
+import { validateLayers, layerThickness, type LayerSettings } from './image-layers';
 
 export interface Raster { width: number; height: number; labels: Uint8Array }
 export interface Mesh { vertices: number[]; triangles: number[] }
 export interface Solid { mesh: Mesh; slot: number; name: string }
 export interface ModelPiece { id: number; solids: Solid[]; bounds: Bounds; x: number; y: number; plate: number; overviewX?: number; overviewY?: number }
 export interface Bounds { x: number; y: number; width: number; height: number }
-export interface Model { pieces: ModelPiece[]; plates: number; width: number; height: number; layer: number; nozzle: number; clearance: number; exploded: boolean; layout: PieceLayout; source: 'raster' | 'vector'; sourceGrid?: { width: number; height: number }; spacing: number; palette: string[]; backing: number }
+export interface Model { pieces: ModelPiece[]; plates: number; width: number; height: number; layer: number; backingLayers?: number; colorLayers?: number; nozzle: number; clearance: number; exploded: boolean; layout: PieceLayout; source: 'raster' | 'vector'; sourceGrid?: { width: number; height: number }; spacing: number; palette: string[]; backing: number; puzzle?: { geometryVersion?:number; settings:Pattern['settings']; familyCounts:Pattern['familyCounts']; fitCheck:Pattern['fitCheck']; variationAttempt:Pattern['variationAttempt'];curvatureSummary?:Pattern['curvatureSummary'];connectorCounts?:Pattern['connectorCounts'];connectorSubstitutions?:number;outgoingHistogram?:Pattern['outgoingHistogram'];connectors?:{edge:string;outgoingCell?:number;profiles:Edge['connectors']}[] } }
 export { basicSwatches, rgb, nearest, detectPalette, rasterSize, mapRaster } from './image-colors';
 // Merge identical horizontal runs vertically before polygon union; this preserves every classified pixel.
 export function colorRegions(r: Raster, width: number, height: number): Point[][][] {
@@ -186,27 +188,30 @@ export function arrangeModel(model: Model, pattern: Pattern, layout: PieceLayout
   if (layout !== 'picture') model.plates = packPieces(model.pieces, bed, model.spacing, model.exploded, model.height);
   return model;
 }
-export function buildModel(raster: Raster | VectorImage, pattern: Pattern, palette: string[], backing: number, nozzle: number, exploded: boolean | PieceLayout, bed = 256): Model {
-  const { width, height, clearance } = pattern.settings, layer = nozzle === .2 ? .1 : .2;
+export function buildModel(raster: Raster | VectorImage, pattern: Pattern, palette: string[], backing: number, nozzle: number, exploded: boolean | PieceLayout, bed = 256, options?: LayerSettings): Model {
+  requireFitCheck(pattern);
+  const { width, height, clearance } = pattern.settings;
   if (palette.length !== 4 || !Number.isInteger(backing) || backing < 0 || backing > 3 || ![.2, .4].includes(nozzle)) throw new Error('Invalid model options.');
+  const layers = validateLayers(nozzle, options), layer = layers.layerHeight;
+  const { backingThickness, colorThickness, totalThickness } = layerThickness(layers);
   const vector = 'kind' in raster && raster.kind === 'vector';
   const regions = vector ? vectorRegions(raster, width, height) : colorRegions(raster as Raster, width, height), pieces: ModelPiece[] = [];
   for (const p of pattern.pieces) {
     const b = bounds(p.outline), solids: Solid[] = [];
-    const backingMesh = extrude([p.outline], 0, 7 * layer);
-    solids.push({ mesh: backingMesh, slot: backing, name: 'Backing · 7 layers' });
+    const backingMesh = extrude([p.outline], 0, backingThickness);
+    solids.push({ mesh: backingMesh, slot: backing, name: `Backing · ${layers.backingLayers} layers` });
     for (let slot = 0; slot < 4; slot++) {
       const clipped = booleanPaths(regions[slot], [p.outline], 'intersection');
       if (!clipped.length) continue;
-      solids.push({ mesh: extrude(clipped, 7 * layer, 10 * layer), slot, name: `Image · AMS ${slot + 1} · 3 layers` });
+      solids.push({ mesh: extrude(clipped, backingThickness, totalThickness), slot, name: `Image · AMS ${slot + 1} · ${layers.colorLayers} layers` });
     }
     const expectedArea = Math.abs(area(p.outline));
     let topVolume = 0;
     for (const s of solids) { verifyMesh(s.mesh); if (s !== solids[0]) topVolume += meshVolume(s.mesh); }
-    if (Math.abs(topVolume - expectedArea * 3 * layer) > Math.max(.02, expectedArea * .0001)) throw new Error('Color coverage check failed. Try a different crop or nozzle.');
+    if (Math.abs(topVolume - expectedArea * colorThickness) > Math.max(.02, expectedArea * .0001)) throw new Error('Color coverage check failed. Try a different crop or nozzle.');
     pieces.push({ id: p.id, solids, bounds: b, x: 0, y: 0, plate: 0 });
   }
   const layout = typeof exploded === 'boolean' ? exploded ? 'packed' : 'assembled' : exploded;
-  return arrangeModel({ pieces, plates: 1, width, height, layer, nozzle, clearance, exploded: false, layout, source: vector ? 'vector' : 'raster', sourceGrid: vector ? undefined : { width: (raster as Raster).width, height: (raster as Raster).height }, spacing: 0, palette, backing }, pattern, layout, bed);
+  return arrangeModel({ pieces, plates: 1, width, height, layer, backingLayers: layers.backingLayers, colorLayers: layers.colorLayers, nozzle, clearance, exploded: false, layout, source: vector ? 'vector' : 'raster', sourceGrid: vector ? undefined : { width: (raster as Raster).width, height: (raster as Raster).height }, spacing: 0, palette, backing, puzzle:{geometryVersion:pattern.familyCounts||pattern.settings.variationBeta?7:4,settings:pattern.settings,familyCounts:pattern.familyCounts,fitCheck:pattern.fitCheck,variationAttempt:pattern.variationAttempt,curvatureSummary:pattern.curvatureSummary,connectorCounts:pattern.connectorCounts,connectorSubstitutions:pattern.connectorSubstitutions,outgoingHistogram:pattern.outgoingHistogram,connectors:pattern.edges.filter(e=>e.connectors?.length).map(e=>({edge:e.id,outgoingCell:e.outgoingCell,profiles:e.connectors}))} }, pattern, layout, bed);
 }
 export { positionedVertices } from './image-placement';

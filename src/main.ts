@@ -1,10 +1,13 @@
 import './style.css';
 import './numeric.css';
-import { defaults, layout, validateSettings, type Settings } from './settings';
+import { defaults, families, layout, validateSettings, type Settings } from './settings';
 import { type Pattern, type Diagnostic } from './geometry';
 import { cuttingMask, cuttingMaskError, escapeXml, exportSvg, palette, pathData, svgFilename } from './svg';
 import { parsePresets, readPresets, writePresets, type Preset } from './presets';
 import { cutLibrary } from './cut-library';
+import { knobFamilies } from './connector-profiles';
+import { getProfiles } from './connector-profiles';
+import { mountConnectorTools } from './connector-tools';
 
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const icon = (name: string) => {
@@ -36,9 +39,12 @@ $('#app').innerHTML = `
         ${select('sizingMode', 'Choose pieces by', [['count', 'Piece count'], ['size', 'Target piece size']])}
         ${number('pieceSize', 'Target piece side', 1, 2000, 0.5, 'mm')}
         <p class="hint" id="piece-size-hint"></p>
-        <div class="field"><span>Piece count <small>requested</small></span><div class="count-chips">${[4, 9, 16, 25, 36, 49, 64, 100].map(n => `<button type="button" data-count="${n}">${n}</button>`).join('')}</div></div>
-        ${number('count', 'Custom count', 1, 200)}
-        ${select('geometry', 'Piece geometry', [['rectangular', 'Rectangular'], ['voronoi', 'Voronoi']])}
+        <div class="field"><span>Piece count <small>requested</small></span><div class="count-chips">${[4, 9, 16, 25, 36, 49, 64, 100, 200, 250, 500].map(n => `<button type="button" data-count="${n}">${n}</button>`).join('')}</div></div>
+        ${number('count', 'Custom count', 1, 500)}
+        ${select('geometry', 'Piece geometry', [['rectangular', 'Rectangular'], ['voronoi', 'Voronoi'], ['h2','H-inspired · varied knobs'], ['h4','Four-knob H'], ['compatible','Compatible rectangles'], ['classic','Classic jigsaw'], ['mixed','Mixed pieces · 200+']])}
+        <p class="hint" id="mixed-guard"></p><button id="enable-mixed" class="secondary">Use 200+ pieces & enable mixed layout</button>
+        <div id="mixed-controls"><button type="button" id="reset-mix" class="secondary">Reset mix to 50/50 H & rectangles</button>${families.map(f=>`${toggle(f.enabled,f.name)}${number(f.weight,'Requested weight',0,100,1,'%')}`).join('')}<p class="hint">Enabled weights are normalized. Families are scattered, not grouped in bands. Compound H connections can require more compatible rectangles.</p></div>
+        <div class="family-stats" id="family-summary"></div>
         ${select('gridMode', 'Row & column layout', [['auto', 'Automatic · near-square'], ['manual', 'Custom rows & columns']])}
         <div class="two-col">${number('rows', 'Rows', 1, 30)}${number('columns', 'Columns', 1, 30)}</div>
         <p class="hint" id="grid-hint"></p>
@@ -49,8 +55,15 @@ $('#app').innerHTML = `
         <p class="hint" id="jitter-hint"></p>
         ${toggle('curvatureEnabled', 'Enable seam curvature')}
         ${number('seamCurvature', 'Seam curvature', 0, 20, 0.1, 'mm')}
+        ${toggle('seamSubset','Curve only some pieces')}
+        <div id="seam-subset-controls">${number('seamCoverage','Selected pieces',0,100,1,'%')}<div class="two-col">${number('seamMin','Minimum bend',0,20,.1,'mm')}${number('seamMax','Maximum bend',0,20,.1,'mm')}</div><p class="hint">A seeded random selection. Only seams between two selected neighbors bend, so unselected pieces stay straight. Isolated selected pieces may have no curved edge. At least two neighbors are needed.</p></div>
+        ${select('seamShape','Seam shape',[['arc','Gentle arc'],['wave','Gentle sine wave'],['mixed','Random arcs & waves']])}
+        ${number('waveCycles','Wave cycles',.5,2,.25)}
         <p class="hint" id="curvature-description">Bends internal seams independently of grid jitter, including rectangular and Poisson patterns. 0 keeps straight seams. Bends are seeded and limited to available space; the outer border stays straight.</p>
         <p class="hint" id="curve-hint"></p>
+        ${toggle('variationBeta', 'Beta · subtle piece variations')}
+        <div id="variation-controls">${number('variationStrength','Variation strength',1,100,1,'%')}<div id="connector-tools"></div><p class="hint">Long, round and slightly off-center profiles have comparable head sizes. Toggle individual variants or edit a copy. The former comma hooks have been replaced with gently offset bases.</p>${knobFamilies.map(f=>`${toggle(f.enabled,f.name+' connectors')}${number(f.weight,'Relative connector weight',0,100,1)}<div class="connector-gallery" data-knob-gallery="${f.id}"></div>`).join('')}${toggle('randomNecks','Randomize connector necks')}<div id="neck-controls"><p class="hint">1× keeps the profile’s neck. Width, height and roundness are varied independently, once per shared connection. Unsafe narrow necks are rejected.</p><div class="two-col">${number('neckWidthMin','Minimum neck width',.7,1.3,.01,'×')}${number('neckWidthMax','Maximum neck width',.7,1.3,.01,'×')}</div><div class="two-col">${number('neckHeightMin','Minimum neck height',.75,1.25,.01,'×')}${number('neckHeightMax','Maximum neck height',.75,1.25,.01,'×')}</div><div class="two-col">${number('neckRadiusMin','Minimum neck roundness',.65,1.35,.01,'×')}${number('neckRadiusMax','Maximum neck roundness',.65,1.35,.01,'×')}</div></div><p class="hint">Interior pieces usually have two outward connectors; zero through four is possible. Edge pieces have fewer connections and straight borders. Fit checks ignore colors and do not guarantee printed fit.</p><div id="profile-summary"></div><p class="hint" id="fit-check-summary"></p><button type="button" id="retry-variation" class="secondary">New seed & retry</button></div>
+        <button type="button" id="cancel-pattern" class="secondary" hidden>Stop pattern generation</button>
         <label class="field"><span>Random seed <small>repeatable by design</small></span><div class="input-action"><input id="seed" data-setting="seed" type="text" maxlength="120" spellcheck="false" /><button id="new-seed" title="New seed" aria-label="New seed">${icon('shuffle')}</button></div></label>
       </div></details>
       <details open class="section"><summary><span class="section-index">02</span> Tabs & fit <span class="chevron">⌄</span></summary><div class="section-body">
@@ -116,7 +129,7 @@ $('#app').innerHTML = `
     <div class="note"><b>Direct SVG import is also supported.</b><p>Bambu Studio’s File → Import menu includes SVG, and its SVG tool has an extrusion depth. This creates SVG-shaped geometry; it does not automatically intersect your existing model into puzzle pieces. Check scale after import.</p></div>
     <p><b>Cut lines</b> contain one outer boundary and each nominal shared seam once. Clearance is not applied. These are open centerlines for CAD/sketch workflows; convert them to explicit closed cutting channels in CAD if you need subtraction solids. Do not rely on stroke thickness as kerf or a physical cut.</p>
     <p class="hint">Workflow checked against the <a href="https://csm.bblcdn.com/hub/4668d0ca43994ff3bff4b37f1a65c2e7.pdf" target="_blank" rel="noreferrer">Bambu Lab import manual</a> and <a href="https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/Gizmos/GLGizmoSVG.cpp" target="_blank" rel="noreferrer">Bambu Studio SVG tool source</a>, November 12, 2026. Keep SVG units at 1:1 scale; a mask can have smaller filled bounds than its canvas, especially for a single row or column. Align its original coordinates with your model rather than stretching its filled bounds to the canvas size. A full Bambu Studio print has not been tested here.</p>
-    <h3>Geometry limits</h3><p>10–2000 mm per side; up to 200 pieces; 0–3 mm clearance. Tabs reserve room for at least a 0.5 mm neck after clearance. Short Voronoi seams are merged at shared vertices where valid, slightly adjusting the exact Voronoi boundaries while preserving piece count. Cleanup is reported in the preview. If a safe tab still cannot fit, try another seed, larger dimensions, fewer pieces, less clearance, or no tabs. Large requested depths are capped by local geometry; random tabs must still fit their minimum.</p>
+    <h3>Geometry limits</h3><p>10–2000 mm per side; up to 500 pieces; 0–3 mm clearance. Tabs reserve room for at least a 0.5 mm neck after clearance. Short Voronoi seams are merged at shared vertices where valid, slightly adjusting the exact Voronoi boundaries while preserving piece count. Cleanup is reported in the preview. If a safe tab still cannot fit, try another seed, larger dimensions, fewer pieces, less clearance, or no tabs. Large requested depths are capped by local geometry; random tabs must still fit their minimum.</p>
     <p>Presets are stored on this browser and origin. Export JSON to move them between localhost, GitHub Pages, or another device. Clearing browser data removes local presets.</p>
     <button id="close-guide-bottom" class="primary">Back to the workshop</button>
   </dialog><div id="toast" class="toast" role="status" hidden></div>`;
@@ -130,12 +143,16 @@ let presets: Preset[] = [];
 try { presets = readPresets(); } catch { storageWarning = 'Preset storage is unavailable or invalid. Export JSON to keep a backup.'; }
 let pattern: Pattern | undefined;
 let imageEditor: { width: number; height: number; image: string } | undefined;
+let connectorTools:ReturnType<typeof mountConnectorTools>|undefined;
 let diagnostic: Diagnostic | undefined;
 let valid = false, timer: ReturnType<typeof setTimeout>, requestId = 0;
+let generationInFlight = false;
 let worker = new Worker(new URL('./geometry.worker.ts', import.meta.url), { type: 'module' });
 function resetGeometryWorker() {
   const onmessage = worker.onmessage, onerror = worker.onerror;
   worker.terminate(); clearTimeout(timer); ++requestId; valid = false;
+  generationInFlight = false;
+  $('#cancel-pattern').hidden=true;
   worker = new Worker(new URL('./geometry.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = onmessage; worker.onerror = onerror;
 }
@@ -152,7 +169,18 @@ function syncControls() {
     else input.value = String(value);
   }
   for (const chip of document.querySelectorAll<HTMLButtonElement>('[data-count]')) { chip.classList.toggle('active', +chip.dataset.count! === settings.count); chip.setAttribute('aria-pressed', String(+chip.dataset.count! === settings.count)); }
-  const rect = settings.geometry === 'rectangular', grid = settings.distribution === 'grid';
+  const rect = settings.geometry !== 'voronoi', grid = settings.distribution === 'grid', advanced=!['rectangular','voronoi'].includes(settings.geometry);
+  const actual=layout(settings).rows*layout(settings).columns;
+  $<HTMLOptionElement>('#geometry option[value="mixed"]').disabled = actual<200;
+  $('#mixed-guard').textContent = actual<200?'Mixed layouts need at least 200 actual pieces. The action below explicitly increases the count.':advanced?'Families are scattered. H-inspired pieces favor opposite outward sides, with varied counts. Outer borders stay straight.':'';
+  $('#enable-mixed').hidden = actual>=200;
+  $('#mixed-controls').hidden = settings.geometry!=='mixed';
+  $('#variation-controls').hidden = !settings.variationBeta;
+  $<HTMLInputElement>('#variationStrength').disabled = !settings.variationBeta;
+  for(const k of ['neckWidthMin','neckWidthMax','neckRadiusMin','neckRadiusMax','neckHeightMin','neckHeightMax'])$<HTMLInputElement>(`#${k}`).disabled=!settings.variationBeta||!settings.randomNecks;
+  for(const f of families) $<HTMLInputElement>(`#${f.weight}`).disabled = !settings[f.enabled];
+  for(const f of knobFamilies){$<HTMLInputElement>(`#${f.weight}`).disabled = !settings.variationBeta||!settings[f.enabled];$<HTMLElement>(`[data-knob-gallery="${f.id}"]`).hidden=!settings[f.enabled];}
+  $<HTMLSelectElement>('#tabStyle').disabled=advanced||settings.variationBeta;
   $<HTMLSelectElement>('#distribution').disabled = rect;
   const bySize = settings.sizingMode === 'size';
   $<HTMLInputElement>('#pieceSize').disabled = !bySize;
@@ -162,7 +190,12 @@ function syncControls() {
   for (const k of ['rows', 'columns']) $<HTMLInputElement>(`#${k}`).disabled = !rect || settings.gridMode === 'auto' || bySize;
   $<HTMLInputElement>('#jitterEnabled').disabled = rect || !grid;
   $<HTMLInputElement>('#jitter').disabled = rect || !grid || !settings.jitterEnabled;
-  $<HTMLInputElement>('#seamCurvature').disabled = !settings.curvatureEnabled;
+  $<HTMLInputElement>('#seamCurvature').disabled = !settings.curvatureEnabled||settings.seamSubset;
+  $<HTMLInputElement>('#seamSubset').disabled = !settings.curvatureEnabled;
+  $('#seam-subset-controls').hidden=!settings.curvatureEnabled||!settings.seamSubset;
+  for(const k of ['seamCoverage','seamMin','seamMax'])$<HTMLInputElement>(`#${k}`).disabled=!settings.curvatureEnabled||!settings.seamSubset;
+  $<HTMLSelectElement>('#seamShape').disabled=!settings.curvatureEnabled;
+  $<HTMLInputElement>('#waveCycles').disabled=!settings.curvatureEnabled||settings.seamShape==='arc';
   const l = layout(settings);
   $('#piece-size-hint').textContent = bySize ? `${l.rows} rows × ${l.columns} columns = ${l.rows * l.columns} pieces. Base size: ${(settings.width / l.columns).toFixed(2)} × ${(settings.height / l.rows).toFixed(2)} mm. Each dimension is divided by the target and rounded to the nearest whole piece (minimum 1). Tabs and clearance change the outline; Voronoi sizes vary.` : 'Choose target piece size to calculate the count automatically. Size describes the base cell before tabs and clearance.';
   if (bySize) $<HTMLInputElement>('#count').value = String(l.rows * l.columns);
@@ -173,13 +206,15 @@ function syncControls() {
   $('#grid-hint').textContent = bySize ? 'Rows, columns, and count are calculated from target piece size. Switch to Piece count to edit these controls.' : rect ? `${l.rows} rows × ${l.columns} columns = ${l.rows * l.columns} actual pieces. ${settings.gridMode === 'manual' ? 'Custom layout takes priority over requested count.' : 'Select custom layout to edit rows and columns.'}` : 'Row/column controls apply to rectangular geometry. Voronoi uses the exact requested point count.';
   $('#distribution-hint').textContent = rect ? 'Point distribution is used only by Voronoi geometry.' : grid ? 'Seed points in rows, displaced by the grid jitter below.' : 'Seeded random points with a minimum-distance exclusion radius.';
   $('#jitter-hint').textContent = rect ? 'Disabled to preserve the row/column layout. Use Seam curvature to bend its seams.' : !grid ? 'Jitter applies to grid seed points, not Poisson disk.' : '0% gives regular grid points; 80% allows ±40% of cell spacing. Custom counts use balanced rows.';
-  const noTabs = settings.tabStyle === 'none';
+  const noTabs = settings.tabStyle === 'none' && !advanced;
   $<HTMLInputElement>('#tabSize').disabled = noTabs || settings.randomTabs;
   $<HTMLInputElement>('#randomTabs').disabled = noTabs;
   $('#random-range').hidden = !settings.randomTabs;
   for (const k of ['tabMin', 'tabMax']) $<HTMLInputElement>(`#${k}`).disabled = noTabs;
   $('#tab-hint').textContent = noTabs ? 'Tab controls are disabled. Seam curvature can still bend the boundaries, and clearance still applies.' : settings.randomTabs ? 'One seeded depth per seam, within this range. If the minimum cannot fit, generation stops.' : settings.tabStyle === 'jigsaw' ? 'Classic rounded bulbs, narrow necks, and smooth shoulders. Depth is limited to fit the seam safely.' : 'Depth is limited by seam length and neighboring geometry. Keyed heads are twice as wide as their depth.';
+  if(advanced||settings.variationBeta)$('#tab-hint').textContent=settings.variationBeta?'Sketch profiles vary by family and style. Depth ranges are hard physical bounds; unsupported choices are replaced only by enabled profiles.':'Rounded connectors are complementary on every shared edge. H-inspired pieces favor, but are not locked to, opposite outward sides.';
   updateExportControls();
+  connectorTools?.refresh();
   for (const b of document.querySelectorAll<HTMLElement>('[data-view]')) { b.classList.toggle('active', b.dataset.view === settings.previewMode); b.setAttribute('aria-pressed', String(b.dataset.view === settings.previewMode)); }
   $('#mode-note').textContent = settings.previewMode === 'mask' ? `Red = material removed · ${pattern?.settings.clearance ?? settings.clearance} mm gap` : settings.previewMode === 'cut' ? 'Nominal seams · no clearance' : `Closed outlines · ${pattern?.settings.clearance ?? settings.clearance} mm gap`;
   syncNumericControls();
@@ -203,13 +238,14 @@ function syncNumericControls() {
   for (const row of document.querySelectorAll<HTMLElement>('.two-col')) {
     if (row.querySelector('[data-setting]')) row.hidden = [...row.querySelectorAll<HTMLElement>(':scope > .field')].every(field => field.hidden);
   }
-  $('#distribution-hint').hidden = settings.geometry === 'rectangular';
+  $('#distribution-hint').hidden = settings.geometry !== 'voronoi';
   $('#jitter-hint').hidden = $<HTMLInputElement>('#jitter').disabled;
   $('#curvature-description').hidden = !settings.curvatureEnabled;
   $('#curve-hint').hidden = !settings.curvatureEnabled;
   $('#tab-limit-hint').hidden = settings.tabStyle === 'none';
   $('#random-range').hidden = settings.tabStyle === 'none' || !settings.randomTabs;
   $('#custom-fit-values').hidden = !settings.customFits;
+  $('#neck-controls').hidden=!settings.variationBeta||!settings.randomNecks;
   if (imageEditor) {
     for (const key of ['width', 'height', 'aspectLock']) {
       const input = $<HTMLInputElement>(`#${key}`);
@@ -247,7 +283,7 @@ function syncNumericControls() {
   }
   $('#fit-hint').textContent = `${settings.customFits ? 'Custom suggestions use your exact values, without scaling.' : 'Suggested total gaps, scaled for your pieces.'} ${settings.autoClearance ? 'Unsafe gaps are reduced automatically.' : 'Exact clearance: unsafe gaps block export and affected cells turn red.'} Start with a test print.`;
 }
-function setBusy() { if (diagnostic) { diagnostic = undefined; render(); fit(); } document.querySelectorAll('[aria-invalid]').forEach(el => el.removeAttribute('aria-invalid')); valid = false; $<HTMLButtonElement>('#download').disabled = true; $('#status').className = 'status busy'; $('#status-text').textContent = 'Generating geometry…'; }
+function setBusy() { if (diagnostic) { diagnostic = undefined; render(); fit(); } document.querySelectorAll('[data-setting][aria-invalid]').forEach(el => el.removeAttribute('aria-invalid')); valid = false; $<HTMLButtonElement>('#download').disabled = true; $('#status').className = 'status busy'; $('#status-text').textContent = 'Generating geometry…'; }
 function showError(message: string, detail?: Diagnostic) {
   valid = false; $<HTMLButtonElement>('#download').disabled = true;
   diagnostic = detail;
@@ -257,22 +293,27 @@ function showError(message: string, detail?: Diagnostic) {
   render(); if (detail) fit();
 }
 function schedule() {
+  if(generationInFlight)resetGeometryWorker();
   if (imageEditor) document.querySelector('.image-workshop')?.dispatchEvent(new Event('puzzle-settings-change'));
   const confirmCuts = document.querySelector<HTMLButtonElement>('#iw-to-download'); if (confirmCuts && imageEditor) confirmCuts.disabled = true;
   if (imageEditor) { settings.width = imageEditor.width; settings.height = imageEditor.height; settings.aspectLock = false; }
   clearTimeout(timer); ++requestId; setBusy();
+  $('#fit-check-summary').textContent=settings.variationBeta?'Checking new settings…':'';
+  if(!imageEditor)try{localStorage.setItem('puzzle-foundry-current-v1',JSON.stringify(validateSettings(settings)));}catch{/* Keep the last valid saved settings while a draft is invalid. */}
   timer = setTimeout(() => {
-    try { const checked = validateSettings(settings); worker.postMessage({ id: requestId, settings: checked }); }
+    try { const checked = validateSettings(settings); generationInFlight=true; $('#cancel-pattern').hidden=false; worker.postMessage({ id: requestId, settings: checked }); }
     catch (error) { showError((error as Error).message); }
   }, 160);
 }
 worker.onmessage = ({ data }) => {
   if (data.id !== requestId) return;
+  if(data.progress) { $('#status-text').textContent=`${data.progress.message} · ${data.progress.completed}/${data.progress.total}`; return; }
+  generationInFlight=false; $('#cancel-pattern').hidden=true;
   if (data.error) { showError(data.error, data.diagnostic); return; }
   diagnostic = undefined;
-  document.querySelectorAll('[aria-invalid]').forEach(el => el.removeAttribute('aria-invalid'));
-  pattern = data.pattern; valid = true;
-  const confirmCuts = document.querySelector<HTMLButtonElement>('#iw-to-download'); if (confirmCuts && imageEditor) confirmCuts.disabled = false;
+  document.querySelectorAll('[data-setting][aria-invalid]').forEach(el => el.removeAttribute('aria-invalid'));
+  pattern = data.pattern; valid = !pattern!.settings.variationBeta || !!pattern!.fitCheck?.passed;
+  const confirmCuts = document.querySelector<HTMLButtonElement>('#iw-to-download'); if (confirmCuts && imageEditor) confirmCuts.disabled = !valid;
   syncNumericControls();
   if (settings.clearance !== pattern!.settings.clearance) {
     settings.clearance = pattern!.settings.clearance;
@@ -282,7 +323,7 @@ worker.onmessage = ({ data }) => {
   // A preview/export toggle can change while the worker is running.
   for (const k of visualKeys) (pattern!.settings as unknown as Record<string, unknown>)[k] = settings[k];
   $('#error').hidden = true; $<HTMLButtonElement>('#download').disabled = false;
-  $('#status').className = 'status'; $('#status-text').textContent = 'Geometry ready';
+  $('#status').className = valid?'status':'status failed'; $('#status-text').textContent = valid?'Geometry ready':'Beta check needs attention';
   $('#warning').hidden = !pattern!.warnings.length; $('#warning').textContent = pattern!.warnings.join(' ');
   render();
   const dimensionKey = `${pattern!.settings.width}x${pattern!.settings.height}`;
@@ -306,6 +347,13 @@ function render() {
   }
   if (!pattern) return;
   const p = pattern, s = p.settings, maskView = settings.previewMode === 'mask', pieces = settings.previewMode !== 'cut';
+  const totalWeight=families.reduce((sum,f)=>sum+(s[f.enabled]?s[f.weight]:0),0)||1;
+  $('#family-summary').innerHTML=p.familyCounts?`<table><caption>Piece families · ${p.pieces.length} pieces</caption><thead><tr><th>Family</th><th>Wanted</th><th>Count</th><th>Actual</th></tr></thead><tbody>${families.map(f=>`<tr><td>${f.name}</td><td>${s.geometry==='mixed'?((s[f.enabled]?s[f.weight]:0)/totalWeight*100).toFixed(1)+'%':'—'}</td><td>${p.familyCounts![f.id]||0}</td><td>${((p.familyCounts![f.id]||0)/p.pieces.length*100).toFixed(1)}%</td></tr>`).join('')}</tbody></table><p class="hint">Boundary pieces have straight outside edges. Counts may differ from requested weights to keep all connections compatible.</p>`:'';
+  const fc=p.fitCheck;
+  const profileTotal=Object.values(p.connectorCounts||{}).reduce((a,b)=>a+b,0)||1;
+  const available=getProfiles(s).filter(v=>!s.disabledVariants?.includes(v.id)&&knobFamilies.some(f=>f.id===v.family&&s[f.enabled]&&s[f.weight]>0));
+  $('#profile-summary').innerHTML=s.variationBeta?`<table class="profile-stats"><caption>Actual connector families</caption><tbody>${knobFamilies.map(f=>{const count=getProfiles(s).filter(v=>v.family===f.id).reduce((n,v)=>n+(p.connectorCounts?.[v.id]||0),0);return `<tr><td>${f.name}</td><td>${count}</td><td>${(count/profileTotal*100).toFixed(1)}%</td></tr>`;}).join('')}</tbody></table><p class="hint">${Object.keys(p.connectorCounts||{}).length}/${available.length} styles used · ${p.connectorSubstitutions||0} safe substitutions. Interior outgoing connectors: ${Object.entries(p.interiorOutgoingHistogram||{}).map(([count,n])=>`${count} knobs: ${n} pieces`).join(' · ')}.</p>`:'';
+  $('#fit-check-summary').textContent=s.variationBeta?(fc?`${fc.passed?'Passed':'Not passed'} · ${fc.checked} candidate fits tested · ${fc.complete?'complete':'time limit reached'} · ${fc.maxInterchangeable} maximum interchangeable pieces found · ${fc.attempts} attempt(s). ${fc.passed?'':'Red pieces need attention; export paused.'}`:'Generate a checked preview to enable export.') : '';
   const lineColor = settings.colors ? '#324e40' : '#000000';
   $('#mode-note').textContent = pieces ? `Closed outlines · ${s.clearance} mm gap` : 'Nominal seams · no clearance';
   let markup = imageEditor ? `<image class="puzzle-source-image" href="${escapeXml(imageEditor.image)}" width="${s.width}" height="${s.height}" preserveAspectRatio="none"/>` : '';
@@ -318,6 +366,7 @@ function render() {
   }
   if (maskView && !cuttingMaskError(p)) markup += `<path class="mask-preview" d="${cuttingMask(p).map(points => pathData(points)).join(' ')}" fill="#e05246" fill-rule="evenodd" stroke="none"/>`;
   if (maskView) $('#mode-note').textContent = cuttingMaskError(p) || `Red = material removed · ${s.clearance} mm gap`;
+  if(fc&&!fc.passed)for(const id of fc.affected)markup+=`<path class="ambiguous-piece" d="${pathData(p.pieces[id].outline)}" fill="#e05246" fill-opacity=".45" stroke="#b42318" stroke-width="${settings.strokeWidth}"/>`;
   if (settings.numbers) for (const piece of p.pieces) markup += `<text class="piece-number" x="${piece.center[0]}" y="${piece.center[1]}" text-anchor="middle" dominant-baseline="central" font-size="${Math.min(4, Math.sqrt(s.width * s.height / p.pieces.length) / 7)}" fill="${settings.colors ? '#3d5143' : '#000000'}">${piece.id + 1}</text>`;
   if (imageEditor) markup += '</g>';
   const offset = Math.min(s.width, s.height) * 0.08, textSize = offset * 0.4;
@@ -326,8 +375,9 @@ function render() {
   $('#stat-count').textContent = String(p.pieces.length);
   $('#stat-size').innerHTML = `${s.width} × ${s.height} <em>mm</em>`;
   $('#stat-tabs').innerHTML = p.maxTab ? `${p.minTab.toFixed(2)}${p.maxTab - p.minTab > .005 ? `–${p.maxTab.toFixed(2)}` : ''} <em>mm</em>` : 'None';
-  $('#curve-hint').textContent = s.seamCurvature ? `Actual bend: ${p.minCurve.toFixed(2)}–${p.maxCurve.toFixed(2)} mm. Larger tabs leave less room for curves.` : '';
-  $('#generation-info').textContent = `${s.geometry === 'rectangular' ? `${p.rows} × ${p.columns} grid` : `${s.distribution === 'poisson' ? 'Poisson' : 'Grid'} Voronoi`} · ${p.edges.filter(e => e.cells.length === 2).length} shared seams · ${Math.round(p.elapsed)} ms`;
+  const bends=p.edges.filter(e=>e.curvature>0).map(e=>e.curvature),cs=p.curvatureSummary;
+  $('#curve-hint').textContent = bends.length||s.seamSubset ? `Actual bend: ${bends.length?Math.min(...bends).toFixed(2):'0.00'}–${p.maxCurve.toFixed(2)} mm. ${cs?`${cs.affected.length}/${p.pieces.length} pieces affected; ${cs.arcs} arc and ${cs.waves} wave seams. `:''}Larger tabs leave less room for curves.` : '';
+  $('#generation-info').textContent = `${s.geometry !== 'voronoi' ? `${p.rows} × ${p.columns} ${s.geometry}` : `${s.distribution === 'poisson' ? 'Poisson' : 'Grid'} Voronoi`} · ${p.edges.filter(e => e.cells.length === 2).length} shared seams · ${Math.round(p.elapsed)} ms`;
 }
 function applyView() { svg.setAttribute('viewBox', `${view.x} ${view.y} ${view.width} ${view.height}`); $('#zoom-value').textContent = `${Math.round(fitWidth / view.width * 100)}%`; }
 function fit() {
@@ -355,6 +405,7 @@ for (const input of document.querySelectorAll<HTMLInputElement | HTMLSelectEleme
   const k = input.dataset.setting as keyof Settings;
   const value = input instanceof HTMLInputElement && input.type === 'checkbox' ? input.checked : input instanceof HTMLInputElement && (input.type === 'number' || input.type === 'range') ? input.valueAsNumber : input.value;
   (settings as unknown as Record<string, unknown>)[k] = value;
+  if(k==='variationBeta'&&value&&settings.tabStyle==='none')settings.tabStyle='jigsaw';
   if (k === 'exportMode' && value === 'mask') settings.previewMode = 'mask';
   if (k === 'aspectLock' && settings.aspectLock && Number.isFinite(settings.width / settings.height) && settings.width > 0 && settings.height > 0) aspectRatio = settings.width / settings.height;
   if (settings.aspectLock && (k === 'width' || k === 'height') && Number.isFinite(value)) {
@@ -431,6 +482,12 @@ $('#preset-file').addEventListener('change', async () => {
 });
 for (const id of ['guide', 'guide-link']) $(`#${id}`).addEventListener('click', () => $<HTMLDialogElement>('#help-dialog').showModal());
 for (const id of ['close-guide', 'close-guide-bottom']) $(`#${id}`).addEventListener('click', () => $<HTMLDialogElement>('#help-dialog').close());
+connectorTools=mountConnectorTools($('#connector-tools'),()=>settings,(next,regenerate)=>{
+  settings=next;syncControls();
+  if(regenerate)schedule();
+  else if(!imageEditor)try{localStorage.setItem('puzzle-foundry-current-v1',JSON.stringify(settings));}catch{/* Existing storage notices remain available. */}
+  if(imageEditor)document.querySelector('.image-workshop')?.dispatchEvent(new Event('puzzle-settings-change'));
+});
 syncControls(); refreshPresets(); schedule();
 if (storageWarning) toast(storageWarning);
 
@@ -441,7 +498,7 @@ function mountImagePuzzleEditor(controls: HTMLElement, preview: HTMLElement, ini
   panel.before(panelHome); workspacePreview.before(previewHome);
   controls.append(panel); preview.append(workspacePreview);
   imageEditor = { width: initial.width, height: initial.height, image };
-  settings = { ...initial, previewMode: paused ? initial.previewMode : 'pieces' }; aspectRatio = initial.width / initial.height;
+  settings = { ...defaults, ...initial, previewMode: paused ? initial.previewMode : 'pieces' }; aspectRatio = initial.width / initial.height;
   const svgButton = document.createElement('button'); svgButton.className = 'secondary'; svgButton.textContent = 'Download pattern SVG';
   svgButton.onclick = () => { if (valid) $<HTMLButtonElement>('#download').click(); else toast('Wait for valid geometry before downloading.'); };
   controls.append(svgButton);
@@ -464,7 +521,7 @@ function mountImagePuzzleEditor(controls: HTMLElement, preview: HTMLElement, ini
       const ready = await response.json() as Pattern;
       if (id !== libraryRequest || expectedJob !== requestId) return;
       if (ready.settings.width !== initial.width || ready.settings.height !== initial.height) throw new Error('size mismatch');
-      settings = { ...ready.settings, previewMode: 'pieces' }; syncControls();
+      settings = { ...defaults, ...ready.settings, previewMode: 'pieces' }; syncControls();
       worker.onmessage?.call(worker, new MessageEvent('message', { data: { id: requestId, pattern: ready } }));
       document.querySelector('.image-workshop')?.dispatchEvent(new Event('puzzle-settings-change'));
       library.querySelector('#ready-cut-note')!.textContent = 'Ready-made cuts applied. No geometry regeneration needed. You can customize them below.';
@@ -505,5 +562,9 @@ async function startImageWorkflow() {
   const close = $<HTMLButtonElement>('#iw-close'); close.textContent = 'SVG-only mode'; close.setAttribute('aria-label', 'Switch to SVG-only mode');
 }
 $('#image-workshop').addEventListener('click', () => { void startImageWorkflow(); });
+$('#enable-mixed').addEventListener('click',()=>{ settings={...settings,count:200,sizingMode:'count',gridMode:'auto',geometry:'mixed'};syncControls();schedule(); });
+$('#retry-variation').addEventListener('click',()=>{ settings.seed=crypto.randomUUID().slice(0,12); syncControls();schedule(); });
+$('#reset-mix').addEventListener('click',()=>{for(const f of families){(settings as unknown as Record<string,unknown>)[f.enabled]=defaults[f.enabled];(settings as unknown as Record<string,unknown>)[f.weight]=defaults[f.weight];}syncControls();schedule();});
+$('#cancel-pattern').addEventListener('click',()=>{ resetGeometryWorker();$('#cancel-pattern').hidden=true;setBusy();$('#status-text').textContent='Pattern generation stopped · edit settings or restart preview'; });
 let savedMode = 'image'; try { savedMode = localStorage.getItem('puzzle-foundry-mode') || 'image'; } catch { /* Default to image workflow. */ }
 if ((new URLSearchParams(location.search).get('mode') || savedMode) !== 'svg') void startImageWorkflow();

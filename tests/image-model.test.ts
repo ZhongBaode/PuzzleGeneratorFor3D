@@ -8,6 +8,7 @@ import { modelSize, imagePlacement } from '../src/image-composition';
 import { suggestedBackground } from '../src/image-colors';
 import type { VectorImage } from '../src/image-vector';
 import { exportModel, exportPlate, exportObj } from '../src/image-export';
+import { activeLayers, defaultLayers, layerThickness, modelLayers, validateLayers, formatLayerMm } from '../src/image-layers';
 const palette = ['#FFFFFF', '#000000', '#C12E1F', '#0A2989'];
 const raster = { width: 8, height: 4, labels: new Uint8Array([0,0,1,1,2,2,3,3,0,1,1,2,2,3,3,0,1,1,2,2,3,3,0,0,1,2,2,3,3,0,0,1]) };
 const pattern = (extra = {}) => generateWithClearance({ ...defaults, width: 64, height: 36, count: 4, tabStyle: 'jigsaw', tabSize: 2, ...extra });
@@ -114,6 +115,58 @@ test('both nozzle settings preserve backing/image layer counts and clipped color
     }
   }
 });
+test('custom backing and color counts change real Z bounds and preserve color coverage for raster and vector models', () => {
+  const p = pattern(), vector: VectorImage = { kind: 'vector', background: 0, layers: [{ slot: 1, paths: [[[0,0],[32,0],[32,36],[0,36]]] }] };
+  for (const nozzle of [.2, .4]) for (const source of [raster, vector]) {
+    const layers = { layerHeight: nozzle === .2 ? .08 : .125, backingLayers: 11, colorLayers: 5 }, t = layerThickness(layers);
+    const m = buildModel(source, p, palette, 2, nozzle, 'assembled', 256, layers);
+    assert.deepEqual(modelLayers(m), layers);
+    for (const piece of m.pieces) {
+      const z = (mesh: { vertices: number[] }) => mesh.vertices.filter((_, i) => i % 3 === 2);
+      assert.ok(Math.abs(Math.max(...z(piece.solids[0].mesh)) - t.backingThickness) < 1e-9);
+      assert.equal(Math.min(...z(piece.solids[0].mesh)), 0);
+      for (const solid of piece.solids.slice(1)) {
+        assert.ok(Math.abs(Math.min(...z(solid.mesh)) - t.backingThickness) < 1e-9);
+        assert.ok(Math.abs(Math.max(...z(solid.mesh)) - t.totalThickness) < 1e-9);
+      }
+      for (const solid of piece.solids) verifyMesh(solid.mesh);
+      const expected = Math.abs(area(p.pieces[piece.id].outline)) * t.colorThickness;
+      assert.ok(Math.abs(piece.solids.slice(1).reduce((sum, s) => sum + meshVolume(s.mesh), 0) - expected) < .001);
+    }
+    arrangeModel(m, p, 'packed'); assert.deepEqual(modelLayers(m), layers);
+  }
+});
+
+test('custom layer geometry, slicer settings and instructions agree in 3MF and OBJ exports; legacy models keep 7/3', () => {
+  const layers = { layerHeight: .12, backingLayers: 11, colorLayers: 5 }, t = layerThickness(layers);
+  const m = buildModel(raster, pattern({ width: 256, height: 144 }), palette, 1, .4, true, 150, layers);
+  const archive = unzipSync(exportModel(m).bytes), plate = unzipSync(archive[Object.keys(archive).find(f => f.endsWith('.3mf'))!]);
+  const meta = JSON.parse(strFromU8(plate['Metadata/puzzle.json'])), settings = JSON.parse(strFromU8(plate['Metadata/project_settings.config']));
+  assert.equal(meta.backingLayers, 11); assert.equal(meta.imageLayers, 5); assert.equal(meta.colorLayers, 5);
+  assert.equal(meta.totalThickness, t.totalThickness); assert.equal(meta.backingThickness, t.backingThickness); assert.equal(meta.colorThickness, t.colorThickness);
+  assert.equal(settings.layer_height, '0.12'); assert.equal(settings.initial_layer_print_height, '0.12');
+  assert.match(strFromU8(archive['PRINT-README.txt']), /Backing: 11 layers.*image: 5 layers.*total: 1.92 mm/);
+  const obj = unzipSync(exportObj(m).bytes), objMeta = JSON.parse(strFromU8(obj['model-settings.json']));
+  assert.equal(objMeta.totalThickness, 1.92); assert.equal(objMeta.layerHeight, .12);
+  const text = strFromU8(obj[Object.keys(obj).find(f => f.endsWith('.obj'))!]);
+  assert.equal(Math.max(...[...text.matchAll(/^v \S+ \S+ (\S+)$/gm)].map(v => +v[1])), 1.92);
+  assert.match(strFromU8(obj['PRINT-README.txt']), /Backing: 11 layers.*image: 5 layers/);
+  const legacy = buildModel(raster, pattern(), palette, 0, .4, false); delete legacy.backingLayers; delete legacy.colorLayers;
+  assert.deepEqual(modelLayers(legacy), defaultLayers(.4));
+  const legacyMeta = JSON.parse(strFromU8(unzipSync(exportPlate(legacy, 0))['Metadata/puzzle.json']));
+  assert.equal(legacyMeta.backingLayers, 7); assert.equal(legacyMeta.colorLayers, 3); assert.equal(legacyMeta.totalThickness, 2);
+});
+
+test('layer validation rejects invalid counts/heights before extrusion and nozzle defaults remain available', () => {
+  const p = pattern();
+  for (const patch of [{ backingLayers: 0 }, { colorLayers: 0 }, { colorLayers: 2.5 }, { backingLayers: 101 }, { layerHeight: .01 }, { layerHeight: .4 }, { layerHeight: NaN }])
+    assert.throws(() => buildModel(raster, p, palette, 0, .4, false, 256, { ...defaultLayers(.4), ...patch }), /layers|Layer height/);
+  assert.throws(() => validateLayers(.2, { ...defaultLayers(.2), layerHeight: .2 }), /0.16/);
+  assert.deepEqual(activeLayers(.2, { custom: false, values: { layerHeight: NaN, backingLayers: 0, colorLayers: 0 } }), defaultLayers(.2));
+  assert.deepEqual(validateLayers(.4, { layerHeight: .32, backingLayers: 100, colorLayers: 1 }), { layerHeight: .32, backingLayers: 100, colorLayers: 1 });
+  assert.equal(formatLayerMm(.125), '0.125'); assert.equal(formatLayerMm(1.92), '1.92'); assert.equal(formatLayerMm(2), '2.00');
+});
+
 test('packed pieces retain cut tolerance plus 2mm, stay on plates and split when needed', () => {
   const m=buildModel(raster,pattern({width:256,height:144,count:4}),palette,0,.4,true,150);
   assert.ok(m.plates>1); assert.equal(m.spacing,2.2);

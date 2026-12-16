@@ -1,6 +1,10 @@
 import { Delaunay } from 'd3-delaunay';
 import ClipperLib from 'clipper-lib';
-import { layout, validateSettings, type Settings } from './settings';
+import { layout, validateSettings, type Settings, type PieceFamily } from './settings';
+import { familyLayout, isFamilyLayout, varyBase } from './piece-layout';
+import { checkWrongFits, type Progress } from './fit-check';
+import { connectorSigns } from './connector-topology';
+import { placeConnector, type ConnectorInstance } from './place-connector';
 
 export type Point = [number, number];
 export interface Diagnostic { cells: Point[][]; affected: number[]; width: number; height: number; parameter?: string }
@@ -11,13 +15,23 @@ export class GeometryIssue extends Error {
 export interface Edge {
   id: string; a: Point; b: Point; cells: number[]; points: Point[];
   requestedSize: number; size: number; curvature: number;
+  knobCount?: number; profile?: Settings['tabStyle'];
+  connectors?: ConnectorInstance[]; flatSegments?: [Point,Point][];
+  outgoingCell?:number;
+  curveKind?:'arc'|'wave';curveCycles?:number;
 }
-export interface Piece { id: number; base: Point[]; nominal: Point[]; outline: Point[]; center: Point }
+export interface Piece { id: number; base: Point[]; nominal: Point[]; outline: Point[]; center: Point; family?: PieceFamily; boundaryAdjusted?: boolean }
 export interface Pattern {
   settings: Settings; pieces: Piece[]; edges: Edge[]; warnings: string[];
   rows: number; columns: number; elapsed: number; minTab: number; maxTab: number;
   tabCapacity: { min: number; max: number };
   minCurve: number; maxCurve: number;
+  familyCounts?: Partial<Record<PieceFamily,number>>;
+  variationAttempt?: number;
+  connectorCounts?: Record<string,number>; connectorSubstitutions?:number; outgoingHistogram?:Record<number,number>;
+  interiorOutgoingHistogram?:Record<number,number>;
+  curvatureSummary?:{selected:number[];affected:number[];curvedEdges:number;arcs:number;waves:number};
+  fitCheck?: { passed:boolean; complete:boolean; checked:number; affected:number[]; alternatives:Record<number,number[]>; maxInterchangeable:number; attempts:number };
 }
 const SCALE = 100000; // integer operations at 0.00001 mm resolution
 const EPS = 1 / SCALE;
@@ -105,13 +119,28 @@ export function booleanPaths(subject: Point[][], clip: Point[][], type: 'interse
   return result.map(fromClip);
 }
 
+// Preserve each group's outer/hole winding together. A balanced union removes
+// matching shared curves early, avoiding Clipper's quadratic common-edge join
+// list when hundreds of touching puzzle outlines are submitted in one batch.
+export function unionContours(paths:Point[][]):Point[][] {
+  if(!paths.length)return [];
+  let groups=paths.map(p=>[p]);
+  // Input may contain holes; keep all such contours in a single exact operation.
+  if(paths.some(p=>area(p)<0))return booleanPaths(paths,[],'union');
+  while(groups.length>1){const next:Point[][][]=[];for(let i=0;i<groups.length;i+=4)next.push(booleanPaths(groups.slice(i,i+4).flat(),[],'union'));groups=next;}
+  return groups[0];
+}
+
 export function isSimple(p: Point[]): boolean {
+  const boxes=p.map((a,i)=>{const b=p[(i+1)%p.length];return [Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])];});
   const on = (a: Point, b: Point, c: Point) => Math.abs(cross(a, b, c)) < 1e-8 && c[0] >= Math.min(a[0], b[0]) - EPS && c[0] <= Math.max(a[0], b[0]) + EPS && c[1] >= Math.min(a[1], b[1]) - EPS && c[1] <= Math.max(a[1], b[1]) + EPS;
   for (let i = 0; i < p.length; i++) {
     const a = p[i], b = p[(i + 1) % p.length];
     if (distance(a, b) < EPS / 2) return false;
     for (let j = i + 2; j < p.length; j++) {
       if (i === 0 && j === p.length - 1) continue;
+      const x=boxes[i],y=boxes[j];
+      if(x[2]<y[0]-EPS||y[2]<x[0]-EPS||x[3]<y[1]-EPS||y[3]<x[1]-EPS)continue;
       const c = p[j], d = p[(j + 1) % p.length];
       if (cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0 || on(a, b, c) || on(a, b, d) || on(c, d, a) || on(c, d, b)) return false;
     }
@@ -148,7 +177,7 @@ function safeSize(e: Edge, centers: Point[], style: Settings['tabStyle']): numbe
   return limit * 0.94;
 }
 
-function jigsawProfile(size: number): Point[] {
+function jigsawProfile(size: number, broad = false): Point[] {
   // Tangent-continuous shoulders, a narrow neck, and a rounded bulb. All
   // control points stay in the same reserved envelope as the angular tabs.
   const curves: [Point, Point, Point, Point][] = [
@@ -173,34 +202,48 @@ function jigsawProfile(size: number): Point[] {
   }
   // Flatten once per shared seam, to a 0.005 mm chord tolerance, so clipping,
   // sockets, preview, and both SVG modes all use the same vector geometry.
-  for (const curve of curves) flatten(...curve);
+  for (const curve of curves) flatten(...curve.map(([x,y]):Point=>[broad&&Math.abs(x)===.3?Math.sign(x)*.4:x,y]) as [Point,Point,Point,Point]);
   return points;
 }
 
-function tabPoints(e: Edge, size: number, style: Settings['tabStyle'], sign: number): Point[] {
+function tabPoints(e: Edge, size: number, style: Settings['tabStyle'], sign: number, broad = false): Point[] {
   const len = distance(e.a, e.b), u: Point = [(e.b[0] - e.a[0]) / len, (e.b[1] - e.a[1]) / len], n: Point = [-u[1] * sign, u[0] * sign];
   const m: Point = [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2];
-  const coords = style === 'jigsaw' ? jigsawProfile(size) : style === 'rectangular'
+  const coords = style === 'jigsaw' ? jigsawProfile(size,broad) : style === 'rectangular'
     ? [[-0.4, 0], [-0.4, 0.35], [-1, 0.35], [-1, 1], [1, 1], [1, 0.35], [0.4, 0.35], [0.4, 0]]
     : [[-0.4, 0], [-0.4, 0.3], [-1, 0.3], [0, 1], [1, 0.3], [0.4, 0.3], [0.4, 0]];
-  return [e.a, ...coords.map(([x, y]): Point => [snap(m[0] + size * (u[0] * x + n[0] * y)), snap(m[1] + size * (u[1] * x + n[1] * y))]), e.b];
+  return [e.a, ...coords.map(([x, y]): Point => {
+    return [snap(m[0] + size * (u[0] * x + n[0] * y)), snap(m[1] + size * (u[1] * x + n[1] * y))];
+  }), e.b];
 }
 
-function curveSeam(edge: Edge, centers: Point[], amplitude: number, sign: number) {
+function curveSeam(edge: Edge, centers: Point[], amplitude: number, sign: number, kind:'arc'|'wave'='arc',cycles=1) {
   const length = distance(edge.a, edge.b);
   const u: Point = [(edge.b[0]-edge.a[0])/length,(edge.b[1]-edge.a[1])/length];
   const n: Point = [-u[1]*sign,u[0]*sign];
   const localX = (p: Point) => Math.max(0,Math.min(1,((p[0]-edge.a[0])*u[0]+(p[1]-edge.a[1])*u[1])/length));
+  const peak=kind==='wave'?Math.max(...Array.from({length:257},(_,i)=>Math.abs(Math.sin(2*Math.PI*cycles*i/256)*Math.sin(Math.PI*i/256))))||1:1;
+  const shape=(t:number)=>kind==='arc'?4*t*(1-t):Math.sin(2*Math.PI*cycles*t)*Math.sin(Math.PI*t)/peak;
   const samples: Point[] = [edge.a];
   // The quadratic bow is flattened with <= 0.005 mm chord error. Warp tab
   // vertices too, so the neck joins the same curved baseline continuously.
   for(let i=1;i<edge.points.length;i++) {
     const a=edge.points[i-1],b=edge.points[i];
-    const steps=Math.max(1,Math.ceil(Math.abs(localX(b)-localX(a))*Math.sqrt(amplitude/.005)));
+    const bound=kind==='arc'?8:Math.pow(2*Math.PI*cycles+Math.PI,2)/peak;
+    const steps=Math.max(1,Math.ceil(Math.abs(localX(b)-localX(a))*Math.sqrt(amplitude*bound/(8*.005))));
     for(let j=1;j<=steps;j++) samples.push([a[0]+(b[0]-a[0])*j/steps,a[1]+(b[1]-a[1])*j/steps]);
   }
   const warp = (p: Point, depth: number): Point => {
-    const t=localX(p), bow=4*t*(1-t)*depth;
+    const t=localX(p); let bow=shape(t)*depth;
+    // Preserve the sketch's real straight sections: interpolate bow affinely
+    // along each flat instead of applying the parabolic seam warp to it.
+    for(const [a,b] of edge.flatSegments||[]) {
+      const dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy;
+      const along=l?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/l:-1;
+      if(along>=-1e-7&&along<=1+1e-7&&Math.abs(dx*(p[1]-a[1])-dy*(p[0]-a[0]))<1e-7) {
+        const ta=localX(a),tb=localX(b);bow=(shape(ta)*(1-along)+shape(tb)*along)*depth;break;
+      }
+    }
     return [p[0]+n[0]*bow,p[1]+n[1]*bow];
   };
   const inside = (p: Point) => edge.cells.some(id=>{
@@ -215,7 +258,9 @@ function curveSeam(edge: Edge, centers: Point[], amplitude: number, sign: number
     if(samples.every(p=>inside(warp(p,middle)))) low=middle; else high=middle;
   }
   edge.curvature=snap(low>=amplitude*(1-1e-6)?amplitude:low*.95);
+  edge.curveKind=kind;edge.curveCycles=cycles;
   edge.points=samples.map(p=>warp(p,edge.curvature).map(snap) as Point);
+  edge.flatSegments=edge.flatSegments?.map(([a,b]):[Point,Point]=>[warp(a,edge.curvature).map(snap) as Point,warp(b,edge.curvature).map(snap) as Point]);
   edge.points[0]=edge.a; edge.points[edge.points.length-1]=edge.b;
 }
 
@@ -270,41 +315,86 @@ function simplifyShortSeams(polygons: Point[][], s: Settings): { polygons: Point
   return { polygons, merged };
 }
 
-export function generate(input: Settings): Pattern {
-  const s = validateSettings(input), context: { cells?: Point[][] } = {};
+export function generate(input: Settings, attempt = 0, progress?:Progress): Pattern {
+  const s = validateSettings(input), context: { cells?: Point[][]; attempt:number;progress?:Progress } = {attempt,progress};
   try { return generatePattern(s, context); }
   catch (error) {
     if (error instanceof GeometryIssue && context.cells) error.diagnostic = { cells: context.cells, affected: error.affected, width: s.width, height: s.height, parameter: error.parameter };
     throw error;
   }
 }
-function generatePattern(input: Settings, context: { cells?: Point[][] }): Pattern {
+function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?:number;progress?:Progress }): Pattern {
   const start = performance.now();
-  const s = validateSettings(input), result = basePolygons(s);
-  let polygons = result.polygons.map(poly => {
+  const s = validateSettings(input), advanced=isFamilyLayout(s);
+  const result:{polygons:Point[][];rows:number;columns:number;kinds?:PieceFamily[]}=advanced ? familyLayout(s) : basePolygons(s);
+  const kinds = result.kinds;
+  let polygons = varyBase(result.polygons,s,context.attempt||0).map(poly => {
     let p = poly.map(([x, y]): Point => [snap(x), snap(y)]).filter((v, i, a) => !same(v, a[(i + a.length - 1) % a.length]));
     if (area(p) < 0) p = p.reverse();
     return p;
   });
-  const simplified = simplifyShortSeams(polygons, s); polygons = simplified.polygons;
+  const simplified = advanced ? { polygons,merged:0 } : simplifyShortSeams(polygons, s); polygons = simplified.polygons;
   context.cells = polygons;
   const centers = polygons.map(mean), registry = registryFor(polygons);
   const edges = [...registry.values()], warnings: string[] = [];
-  const capacities = edges.filter(e => e.cells.length === 2).map(e => safeSize(e, centers, s.tabStyle));
+  const signs=connectorSigns(edges,centers,kinds,s,result.columns);
+  const capacities = edges.filter(e => e.cells.length === 2).map(e => {
+    if(!advanced)return safeSize(e,centers,s.tabStyle)*(s.variationBeta?.8:1);
+    const count=e.cells.some(id=>kinds?.[id]==='h4')?2:1;
+    const style='jigsaw';
+    return Math.min(...Array.from({length:count},(_,k)=>safeSize({...e,a:e.a.map((v,i)=>v+(e.b[i]-v)*k/count) as Point,b:e.a.map((v,i)=>v+(e.b[i]-v)*(k+1)/count) as Point},centers,style)))*(s.variationBeta?.8:1);
+  });
   const tabCapacity = { min: capacities.length ? Math.floor(Math.min(...capacities) * 100) / 100 : 0, max: capacities.length ? Math.floor(Math.max(...capacities) * 100) / 100 : 0 };
   if (simplified.merged) warnings.push(`${simplified.merged} short Voronoi seam${simplified.merged === 1 ? '' : 's'} merged at shared vertices to make room for usable tabs. Piece count preserved.`);
-  let capped = 0;
+  let capped = 0, plainSeams = 0;
   const tabIssues: GeometryIssue[] = [];
+  let edgeDone=0;
   for (const e of edges) {
+    if(edgeDone++%64===0)context.progress?.('Drawing matching connectors',edgeDone,edges.length);
     if (e.cells.length > 2) throw new Error('Invalid edge topology. Try another seed.');
     if (e.cells.length === 1) {
       const onBoundary = e.a[0] === e.b[0] && (e.a[0] === 0 || e.a[0] === s.width) || e.a[1] === e.b[1] && (e.a[1] === 0 || e.a[1] === s.height);
       if (!onBoundary) throw new Error('A very short Voronoi edge could not be resolved. Change the seed or reduce jitter.');
       continue;
     }
-    if (s.tabStyle === 'none') continue;
+    if (s.tabStyle === 'none' && !advanced) continue;
     const random = seededRandom(`${s.seed}:tab:${e.id}`);
     e.requestedSize = s.randomTabs ? s.tabMin + random() * (s.tabMax - s.tabMin) : s.tabSize;
+    if(s.variationBeta) {
+      const count=e.cells.some(id=>kinds?.[id]==='h4')?2:1;
+      const parts:Point[]=[e.a],instances:ConnectorInstance[]=[],flats:[Point,Point][]=[];
+      for(let k=0;k<count;k++) {
+        const segment:Edge={...e,a:e.a.map((v,i)=>v+(e.b[i]-v)*k/count) as Point,b:e.a.map((v,i)=>v+(e.b[i]-v)*(k+1)/count) as Point};
+        const placed=placeConnector(segment,centers,s,context.attempt||0,k,signs.get(e.id)!,e.requestedSize);
+        if(!placed){tabIssues.push(new GeometryIssue('No enabled connector profile fits safely on this edge. Enable short/round connectors, reduce clearance or minimum depth, or use fewer/larger pieces.',e.cells,'clearance'));continue;}
+        parts.push(...placed.points.slice(1).map(p=>p.map(snap) as Point));flats.push(...placed.flats.map(([a,b]):[Point,Point]=>[a.map(snap) as Point,b.map(snap) as Point]));instances.push(placed.instance);
+      }
+      e.points=parts;e.connectors=instances;e.flatSegments=flats;e.profile='jigsaw';e.knobCount=instances.length;
+      e.outgoingCell=e.cells.find(id=>cross(e.a,e.b,centers[id])*signs.get(e.id)!<0);
+      e.size=instances.length?Math.min(...instances.map(v=>v.depth)):0;
+      if(e.size+EPS<e.requestedSize)capped++;
+      continue;
+    }
+    if (advanced) {
+      const h=e.cells.find(id=>kinds?.[id]==='h2'||kinds?.[id]==='h4');
+      const count=e.cells.some(id=>kinds?.[id]==='h4')?2:1;
+      const style:Settings['tabStyle']='jigsaw';
+      const sign=signs.get(e.id)!;
+      const parts:Point[]=[e.a]; const sizes:number[]=[];
+      for(let k=0;k<count;k++) {
+        const segment:Edge={...e,a:e.a.map((v,i)=>v+(e.b[i]-v)*k/count) as Point,b:e.a.map((v,i)=>v+(e.b[i]-v)*(k+1)/count) as Point};
+        const size=Math.min(e.requestedSize,safeSize(segment,centers,style));
+        const minimum=h!==undefined?Math.max(.65,(s.clearance+.5)/.8):minimumTabDepth({...s,tabStyle:style});
+        if(size<minimum && h===undefined && !s.randomTabs) { plainSeams++; parts.push(segment.b); continue; }
+        if(size<minimum || s.randomTabs&&size<s.tabMin-EPS) { tabIssues.push(new GeometryIssue('A seam cannot fit a safe tab at this piece size. Reduce tab minimum/clearance, use fewer pieces, or increase dimensions.',e.cells,s.randomTabs?'tabMin':'clearance')); continue; }
+        const points=tabPoints(segment,size,style,sign,h!==undefined);
+        parts.push(...points.slice(1)); sizes.push(size);
+      }
+      e.points=parts; e.size=sizes.length?Math.min(...sizes):0; e.knobCount=sizes.length; e.profile=style;
+      e.outgoingCell=e.cells.find(id=>cross(e.a,e.b,centers[id])*sign<0);
+      if(e.size+EPS<e.requestedSize)capped++;
+      continue;
+    }
     e.size = snap(Math.min(e.requestedSize, safeSize(e, centers, s.tabStyle)));
     // Reserve at least 0.5 mm after clearance, with extra allowance for
     // the rounded style's narrower neck and curved transitions.
@@ -312,20 +402,36 @@ function generatePattern(input: Settings, context: { cells?: Point[][] }): Patte
     if (e.size < minimum) { tabIssues.push(new GeometryIssue(`A short seam cannot fit a safe tab (available ${e.size.toFixed(2)} mm; need ${minimum.toFixed(2)} mm). Try another seed, fewer pieces, larger dimensions, lower clearance, or Tabs: None.`, e.cells, s.clearance > 0 ? 'clearance' : 'tabSize')); continue; }
     if (e.size + EPS < e.requestedSize) capped++;
     if (s.randomTabs && e.size + EPS < s.tabMin) { tabIssues.push(new GeometryIssue(`A seam cannot fit the minimum random tab size (${s.tabMin} mm). Lower the minimum, increase dimensions, or change the seed.`, e.cells, 'tabMin')); continue; }
-    e.points = tabPoints(e, e.size, s.tabStyle, random() < 0.5 ? -1 : 1);
+    const direction=random()<.5?-1:1;
+    e.points = tabPoints(e, e.size, s.tabStyle, direction);
+    e.outgoingCell=e.cells.find(id=>cross(e.a,e.b,centers[id])*direction<0);
   }
   if (tabIssues.length) throw new GeometryIssue(tabIssues[0].message, [...new Set(tabIssues.flatMap(issue => issue.affected))], tabIssues[0].parameter);
-  if(s.curvatureEnabled && s.seamCurvature>0) {
+  const selectedCurved=new Set<number>();
+  if(s.curvatureEnabled&&s.seamSubset&&s.seamCoverage>0&&polygons.length>1){
+    const r=seededRandom(`${s.seed}:curved-pieces`),ids=polygons.map((_,i)=>i);
+    for(let i=ids.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[ids[i],ids[j]]=[ids[j],ids[i]];}
+    selectedCurved.add(ids[0]);
+    const neighbors=edges.filter(e=>e.cells.length===2&&e.cells.includes(ids[0])).map(e=>e.cells.find(id=>id!==ids[0])!);
+    if(neighbors.length)selectedCurved.add(neighbors[Math.floor(r()*neighbors.length)]);
+    const target=Math.max(2,Math.round(polygons.length*s.seamCoverage/100));
+    for(const id of ids){if(selectedCurved.size>=target)break;selectedCurved.add(id);}
+  }
+  if(s.curvatureEnabled && (s.seamSubset?s.seamMax>0:s.seamCurvature>0)) {
     let limited=0;
     for(const edge of edges.filter(e=>e.cells.length===2)) {
+      if(s.seamSubset&&!edge.cells.every(id=>selectedCurved.has(id)))continue;
       const random=seededRandom(`${s.seed}:curve:${edge.id}`);
-      curveSeam(edge,centers,s.seamCurvature,random()<.5?-1:1);
-      if(edge.curvature<s.seamCurvature-EPS) limited++;
+      const kind=s.seamShape==='mixed'?(random()<.5?'arc':'wave'):s.seamShape;
+      const amount=s.seamSubset?s.seamMin+random()*(s.seamMax-s.seamMin):s.seamCurvature;
+      curveSeam(edge,centers,amount,random()<.5?-1:1,kind,s.waveCycles);
+      if(edge.curvature<amount-EPS) limited++;
     }
     if(limited) warnings.push(`${limited} seam bends limited by neighboring geometry. Actual curvature is shown in Pattern settings.`);
   }
   if (capped) warnings.push(`${capped} tab${capped === 1 ? '' : 's'} limited by local space. Actual sizes are shown below.`);
   const pieces: Piece[] = polygons.map((base, id) => {
+    if(id%32===0)context.progress?.('Validating piece outlines',id,polygons.length);
     const nominal: Point[] = [];
     for (let i = 0; i < base.length; i++) {
       const a = base[i], b = base[(i + 1) % base.length], edge = registry.get(edgeKey(a, b))!;
@@ -333,18 +439,30 @@ function generatePattern(input: Settings, context: { cells?: Point[][] }): Patte
       nominal.push(...path.slice(0, -1));
     }
     validatePiece(nominal, s, id);
-    return { id, base, nominal, outline: nominal, center: centers[id] };
+    return { id, base, nominal, outline: nominal, center: centers[id], ...(kinds?{family:kinds[id],boundaryAdjusted:base.some(p=>p[0]===0||p[1]===0||p[0]===s.width||p[1]===s.height)}:{}) };
   });
   // Remove a real geometric channel of total width clearance from both neighbors.
   // Outer edges are never offset; open-square seam caps cover junctions fully.
   if (s.clearance > 0) {
+    const localized=advanced||s.variationBeta;
+    const edgeBounds=edges.filter(e=>e.cells.length===2).map(e=>({e,x:Math.min(...e.points.map(p=>p[0])),y:Math.min(...e.points.map(p=>p[1])),xx:Math.max(...e.points.map(p=>p[0])),yy:Math.max(...e.points.map(p=>p[1]))}));
     const offset = new ClipperLib.ClipperOffset(2, 0.01 * SCALE);
-    offset.AddPaths(edges.filter(e => e.cells.length === 2).map(e => toClip(e.points)), ClipperLib.JoinType.jtMiter, ClipperLib.EndType.etOpenSquare);
+    if(!localized)offset.AddPaths(edges.filter(e => e.cells.length === 2).map(e => toClip(e.points)), ClipperLib.JoinType.jtMiter, ClipperLib.EndType.etOpenSquare);
     const channels: ClipperLib.Paths = [];
-    offset.Execute(channels, s.clearance * SCALE / 2);
+    if(!localized)offset.Execute(channels, s.clearance * SCALE / 2);
     const channelPolygons = channels.map(fromClip);
+    let clearanceDone=0;
     for (const piece of pieces) {
-      const paths = booleanPaths([piece.nominal], channelPolygons, 'difference');
+      if(clearanceDone++%32===0)context.progress?.('Applying geometric clearance',clearanceDone,pieces.length);
+      let localChannels=channelPolygons;
+      if(localized) {
+        const x=Math.min(...piece.nominal.map(p=>p[0]))-s.clearance*2,y=Math.min(...piece.nominal.map(p=>p[1]))-s.clearance*2;
+        const xx=Math.max(...piece.nominal.map(p=>p[0]))+s.clearance*2,yy=Math.max(...piece.nominal.map(p=>p[1]))+s.clearance*2;
+        const local=new ClipperLib.ClipperOffset(2,0.01*SCALE),result:ClipperLib.Paths=[];
+        local.AddPaths(edgeBounds.filter(b=>b.x<=xx&&b.xx>=x&&b.y<=yy&&b.yy>=y).map(b=>toClip(b.e.points)),ClipperLib.JoinType.jtMiter,ClipperLib.EndType.etOpenSquare);
+        local.Execute(result,s.clearance*SCALE/2);localChannels=result.map(fromClip);
+      }
+      const paths = booleanPaths([piece.nominal], localChannels, 'difference');
       if (paths.length !== 1) throw new GeometryIssue(`Clearance splits or erases piece ${piece.id + 1}. Reduce clearance, increase dimensions, or use fewer pieces.`, [piece.id], 'clearance');
       // Integer offset intersections can leave one-unit spikes at junctions.
       // Remove only numerical artifacts within 0.00002 mm before validation.
@@ -355,7 +473,8 @@ function generatePattern(input: Settings, context: { cells?: Point[][] }): Patte
     }
   }
   // A union checks the partition as a whole, beyond each individual polygon.
-  const united = booleanPaths(pieces.map(p => p.nominal), [], 'union');
+  context.progress?.('Verifying complete partition',0,1);
+  const united = unionContours(pieces.map(p => p.nominal));
   const totalArea = united.reduce((n, p) => n + area(p), 0);
   const sumArea = pieces.reduce((n, p) => n + Math.abs(area(p.nominal)), 0);
   const tolerance = Math.max(0.005, s.width * s.height * 1e-7);
@@ -365,29 +484,58 @@ function generatePattern(input: Settings, context: { cells?: Point[][] }): Patte
   const missing = booleanPaths([rectangle], united, 'difference').reduce((n, p) => n + Math.abs(area(p)), 0);
   if (missing > tolerance || Math.abs(Math.abs(totalArea) - s.width * s.height) > tolerance || Math.abs(sumArea - s.width * s.height) > tolerance)
     throw new Error('The pieces did not form a complete, non-overlapping partition. Try a different seed.');
+  context.progress?.('Verifying complete partition',1,1);
   if (s.geometry === 'rectangular' && pieces.length !== s.count) warnings.push(`Requested ${s.count}; this ${result.rows} × ${result.columns} grid contains ${pieces.length} pieces.`);
   const sizes = edges.filter(e => e.size > 0).map(e => e.size);
   const curves=edges.filter(e=>e.cells.length===2).map(e=>e.curvature);
-  return { settings: s, pieces, edges, warnings, rows: result.rows, columns: result.columns, elapsed: performance.now() - start, minTab: sizes.length ? Math.min(...sizes) : 0, maxTab: sizes.length ? Math.max(...sizes) : 0, tabCapacity, minCurve:curves.length?Math.min(...curves):0,maxCurve:curves.length?Math.max(...curves):0 };
+  const curved=edges.filter(e=>e.curvature>0),affected=[...new Set(curved.flatMap(e=>e.cells))];
+  const curvatureSummary={selected:[...selectedCurved],affected,curvedEdges:curved.length,arcs:curved.filter(e=>e.curveKind==='arc').length,waves:curved.filter(e=>e.curveKind==='wave').length};
+  if(plainSeams)warnings.push(`${plainSeams} short transition seams kept plain to avoid tiny unusable features.`);
+  const familyCounts=kinds?Object.fromEntries(['h2','h4','compatible','classic','voronoi'].map(f=>[f,kinds.filter(k=>k===f).length])):undefined;
+  const connectorCounts:Record<string,number>={},outgoingHistogram:Record<number,number>={},interiorOutgoingHistogram:Record<number,number>={};let connectorSubstitutions=0;
+  for(const e of edges)for(const v of e.connectors||[]){connectorCounts[v.id]=(connectorCounts[v.id]||0)+1;if(v.requestedId!==v.id)connectorSubstitutions++;}
+  for(const piece of pieces){const outgoing=edges.filter(e=>e.outgoingCell===piece.id).reduce((sum,e)=>sum+(e.knobCount??(e.size?1:0)),0);outgoingHistogram[outgoing]=(outgoingHistogram[outgoing]||0)+1;if(!edges.some(e=>e.cells.length===1&&e.cells[0]===piece.id))interiorOutgoingHistogram[outgoing]=(interiorOutgoingHistogram[outgoing]||0)+1;}
+  if(connectorSubstitutions)warnings.push(`${connectorSubstitutions} selected connector variants replaced with other enabled profiles to keep usable necks and safe spacing.`);
+  return { settings: s, pieces, edges, warnings, rows: result.rows, columns: result.columns, elapsed: performance.now() - start, minTab: sizes.length ? Math.min(...sizes) : 0, maxTab: sizes.length ? Math.max(...sizes) : 0, tabCapacity, minCurve:curves.length?Math.min(...curves):0,maxCurve:curves.length?Math.max(...curves):0, familyCounts,variationAttempt:context.attempt||0,connectorCounts,connectorSubstitutions,outgoingHistogram,interiorOutgoingHistogram,curvatureSummary };
 }
 
 // A physical gap can consume a small tab. Keep strict generation available for
 // validation, while the UI can recover by explicitly reporting a smaller gap.
-export function generateWithClearance(input: Settings): Pattern {
+export function generateWithClearance(input: Settings, attempt = 0, progress?:Progress): Pattern {
   const s = validateSettings(input);
-  try { return generate(s); }
+  try { return generate(s,attempt,progress); }
   catch (error) {
     if (!s.autoClearance || !s.clearance || !/clearance|safe tab|smaller than 1 mm²|self-intersect/i.test((error as Error).message)) throw error;
-    let best = generate({ ...s, clearance: 0 });
+    let best = generate({ ...s, clearance: 0 },attempt,progress);
     let low = 0, high = s.clearance;
     for (let i = 0; i < 10; i++) {
       const clearance = (low + high) / 2;
-      try { best = generate({ ...s, clearance }); low = clearance; }
+      try { best = generate({ ...s, clearance },attempt,progress); low = clearance; }
       catch { high = clearance; }
     }
     const clearance = Math.floor(best.settings.clearance * 100) / 100;
-    best = generate({ ...s, clearance });
+    best = generate({ ...s, clearance },attempt,progress);
     best.warnings.unshift(`Clearance adjusted from ${s.clearance} to ${clearance} mm to preserve usable pieces. Increase dimensions or reduce piece count for a larger gap.`);
     return best;
   }
+}
+
+export function generateChecked(input:Settings,progress?:Progress):Pattern {
+  if(!input.variationBeta)return generateWithClearance(input,0,progress);
+  let best:Pattern|undefined,firstError:unknown,attempts=0;
+  for(let attempt=0;attempt<3;attempt++) {
+    attempts=attempt+1;
+    progress?.(`Generating subtle variations · attempt ${attempt+1}/3`,0,1);
+    let p:Pattern;
+    try { p=generateWithClearance(input,attempt,progress); }
+    catch(error) { firstError??=error;continue; }
+    p.fitCheck=checkWrongFits(p,progress); p.fitCheck.attempts=attempt+1;
+    if(!best || p.fitCheck.passed || p.fitCheck.affected.length<(best.fitCheck?.affected.length||Infinity))best=p;
+    if(p.fitCheck.passed)return p;
+    if(!p.fitCheck.complete)break;
+  }
+  if(!best)throw firstError;
+  best.fitCheck!.attempts=attempts;
+  best!.warnings.push('Beta fit target not met: some pieces may fit more than three wrong slots, or the check could not finish. Increase variation strength, change seed, or disable beta. Export is paused.');
+  return best!;
 }

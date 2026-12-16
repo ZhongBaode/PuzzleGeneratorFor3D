@@ -151,7 +151,7 @@ test('manual palette beta, custom crop, fine nozzle and assembled output',async(
   await page.locator('#iw-size').selectOption('custom');
   await expect(page.locator('#iw-custom')).toContainText('lose fine image details');
   await page.locator('#iw-width').fill('96'); await page.locator('#iw-nozzle-2').click();
-  await expect(page.locator('#iw-layer-info')).toContainText('1.0 mm thick');
+  await expect(page.locator('#iw-layer-summary')).toContainText('1.00 mm total');
   await page.locator('#iw-zoom').fill('1.5');await page.locator('#iw-crop-x').fill('0.2');
   await page.locator('#iw-to-colors').click();await page.locator('#iw-auto').uncheck();
   await page.locator('#iw-remap').click();await page.locator('#iw-to-model').click();await page.locator('#iw-to-cuts').click();

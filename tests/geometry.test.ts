@@ -16,7 +16,7 @@ test('target piece size calculates count, preserves dimensions, and rejects exce
   }
   const p = generate({ ...defaults, sizingMode: 'size', pieceSize: 31, width: 100, height: 80, tabStyle: 'none' });
   assert.equal(p.columns, 3); assert.equal(p.rows, 3); assert.equal(p.pieces.length, 9);
-  assert.throws(() => validateSettings({ ...defaults, sizingMode: 'size', pieceSize: 1 }), /at most 200/);
+  assert.throws(() => validateSettings({ ...defaults, sizingMode: 'size', pieceSize: 1 }), /at most 500/);
   assert.equal(validateSettings({ ...defaults, sizingMode: 'size', pieceSize: 2000 }).count, 1);
   const restored = parsePresets({ version: 1, presets: [{ id: 'size-test', name: 'Size test', settings: p.settings }] });
   assert.equal(restored[0].settings.pieceSize, 31); assert.equal(restored[0].settings.sizingMode, 'size');

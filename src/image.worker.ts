@@ -1,4 +1,4 @@
-import { generateWithClearance } from './geometry';
+import { generateChecked } from './geometry';
 import { buildModel, arrangeModel } from './image-model';
 import { exportModel, exportObj } from './image-export';
 self.onmessage = ({ data }) => {
@@ -8,10 +8,10 @@ self.onmessage = ({ data }) => {
     } else if (data.action === 'export') {
       const result = data.format === 'obj' ? exportObj(data.model) : exportModel(data.model); self.postMessage({ id: data.id, result }, { transfer: [result.bytes.buffer] });
     } else {
-      const pattern = generateWithClearance(data.settings);
+      const pattern = data.pattern || generateChecked(data.settings,(message,completed,total)=>self.postMessage({id:data.id,progress:{message,completed,total}}));
       if (data.action === 'cuts') self.postMessage({ id: data.id, pattern });
       else {
-        const model = buildModel(data.raster, pattern, data.palette, data.backing, data.nozzle, data.exploded);
+        const model = buildModel(data.raster, pattern, data.palette, data.backing, data.nozzle, data.exploded, 256, data.layers);
         self.postMessage({ id: data.id, model });
       }
     }

@@ -9,6 +9,8 @@ import { defaults, type Settings } from './settings';
 import { pathData } from './svg';
 import { createModelViewer } from './image-viewer';
 import { readImageSession, saveImageSession } from './image-session';
+import { activeLayers, modelLayers, layerThickness, formatLayerMm, type LayerPreferences } from './image-layers';
+import { mountLayerControls } from './image-layer-controls';
 
 export interface PuzzleEditorSession { getPattern(): Pattern; getSettings(): Settings; dispose(): void }
 export type MountPuzzleEditor = (controls: HTMLElement, preview: HTMLElement, settings: Settings, image: string, paused?: boolean) => PuzzleEditorSession;
@@ -21,6 +23,7 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
   let step = 1, image: ImageBitmap | undefined, sourceName = '', width = 256, height = 144, edge = 256, nozzle = .4, size = '256', zoom = 1, cropX = .5, cropY = .5;
   let aspect: Aspect = '16:9', detail: Detail = 'standard', svg: SvgImage | undefined, vectorMode = false, fillSlot = 0, autoFill = true;
   let automatic = true, colors = ['#FFFFFF', '#000000', '#C12E1F', '#0A2989'], backing = 0;
+  let layerPreferences: LayerPreferences = { custom: false };
   let raster: Raster | VectorImage | undefined, model: Model | undefined, pattern: Pattern | undefined, exploded = true, plate = 0, pieceLayout: PieceLayout = 'packed';
   let cutSettings: Settings = { ...current, aspectLock: false };
   let editor: PuzzleEditorSession | undefined;
@@ -32,7 +35,7 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
   function persist(checkpoint = false, source?: Blob) {
     if (!restored || disposed) return;
     if (editor) cutSettings = editor.getSettings();
-    const entries: Record<string, unknown> = { state: { version: 1, step, sourceName, width, height, edge, nozzle, size, zoom, cropX, cropY, aspect, detail, vectorMode, fillSlot, autoFill, automatic, colors: [...colors], backing, exploded, plate, pieceLayout, cutSettings: { ...cutSettings } } };
+    const entries: Record<string, unknown> = { state: { version: 1, step, sourceName, width, height, edge, nozzle, size, zoom, cropX, cropY, aspect, detail, vectorMode, fillSlot, autoFill, automatic, colors: [...colors], backing, layerPreferences: { ...layerPreferences, values: layerPreferences.values && { ...layerPreferences.values } }, exploded, plate, pieceLayout, cutSettings: { ...cutSettings } } };
     if (source) entries.source = source;
     if (checkpoint || raster !== savedRaster || model !== savedModel || pattern !== savedPattern) {
       entries.cache = { raster, model, pattern }; savedRaster = raster; savedModel = model; savedPattern = pattern;
@@ -70,6 +73,7 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
       pending = resolve;
       worker!.onmessage = ({ data }) => {
         if (id !== job || disposed) return;
+        if (data.progress) { status(`${data.progress.message} · ${data.progress.completed}/${data.progress.total}`); return; }
         worker?.terminate(); worker = undefined; pending = undefined; setBusy(false);
         if (data.error) { error(data.error); status('Generation needs attention.'); resolve(undefined); } else resolve(data);
       };
@@ -144,15 +148,18 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
       dialog.style.setProperty('--iw-aspect', String(aspect === '16:9' ? 16 / 9 : 9 / 16));
       const rs = rasterSize(Number.isFinite(width) ? width : 256, nozzle, Number.isFinite(height) ? height : 144, detail);
       $('dimensions').textContent = `${Number.isFinite(width) ? +width.toFixed(3) : '—'} × ${Number.isFinite(height) ? +height.toFixed(3) : '—'} mm`;
-      $('layer-info').textContent = `${nozzle === .4 ? '0.20' : '0.10'} mm layers · 7 backing + 3 color = ${nozzle === .4 ? '2.0' : '1.0'} mm thick. ${vectorMode ? 'Direct SVG curves · 0.02 mm flattening tolerance.' : `Detail grid ${rs.width} × ${rs.height}; narrow details can disappear.`}`;
+      $('layer-info').textContent = vectorMode ? 'Direct SVG curves · 0.02 mm flattening tolerance.' : `Detail grid ${rs.width} × ${rs.height}; narrow details can disappear.`;
       $('crop-title').textContent = `${aspect} composition preview`;
       $('scale-info').textContent = `${Math.round(zoom * 100)}% image scale`;
       $('fill-info').textContent = `${autoFill ? 'Suggested' : 'Selected'} fill: AMS ${fillSlot + 1} · ${colors[fillSlot]}. You can edit the four colors next.`;
       $('detail-controls').hidden = vectorMode;
       $('vector-info').textContent = svg ? svg.vectorError || 'SVG direct mode preserves filled vector boundaries in the mesh, without a pixel grid. Four-color mapping and nozzle limits still apply.' : 'Upload an SVG to enable direct vector conversion.';
-      $('to-colors').toggleAttribute('disabled', !image);
+      let validLayers = true; try { activeLayers(nozzle, layerPreferences); } catch { validLayers = false; }
+      $('to-colors').toggleAttribute('disabled', !image || !validLayers);
       drawCrop();
     };
+    const layerHost = document.createElement('div'); $('layer-info').after(layerHost);
+    const layerControls = mountLayerControls(layerHost, () => nozzle, () => layerPreferences, p => { layerPreferences = p; }, () => updateInfo());
     listen('file', 'change', async () => {
       const file = $<HTMLInputElement>('file').files?.[0]; if (!file) return;
       clearError(); const token = ++job; setBusy(true); status('Decoding image…');
@@ -189,11 +196,12 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     const setScale = (value: number) => { zoom = value; cropX = cropY = .5; $<HTMLInputElement>('zoom').value = String(zoom); for (const id of ['crop-x', 'crop-y']) $<HTMLInputElement>(id).value = '.5'; updateInfo(); };
     listen('fit-image', 'click', () => { if (image) setScale(Math.max(.1, Math.min(width / image.width, height / image.height) / Math.max(width / image.width, height / image.height))); });
     listen('cover-image', 'click', () => setScale(1));
-    for (const n of [.4, .2]) listen(`nozzle-${n * 10}`, 'click', () => { nozzle = n; for (const nn of [.4, .2]) $(`nozzle-${nn * 10}`).setAttribute('aria-pressed', String(nozzle === nn)); updateInfo(); });
+    for (const n of [.4, .2]) listen(`nozzle-${n * 10}`, 'click', () => { nozzle = n; for (const nn of [.4, .2]) $(`nozzle-${nn * 10}`).setAttribute('aria-pressed', String(nozzle === nn)); layerControls.refresh(); });
     for (const id of ['zoom', 'crop-x', 'crop-y']) listen(id, 'input', () => { zoom = num('zoom'); cropX = num('crop-x'); cropY = num('crop-y'); updateInfo(); });
     listen('to-colors', 'click', () => {
       try {
         if (busy) return; if (!Number.isFinite(edge) || edge < 32 || edge > 256) throw new Error('Choose a long edge from 32 to 256 mm.');
+        activeLayers(nozzle, layerPreferences);
         if (vectorMode && svg) svgLayers(svg, width, height, zoom, cropX, cropY);
         raster = undefined; step = 2; render();
       } catch (e) { error(e); }
@@ -215,6 +223,8 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     controls.insertAdjacentHTML('beforeend', select('fill', 'Blank space · use one of these four slots', colors.map((_, i) => [String(i), `AMS ${i + 1}`]), String(fillSlot)));
     preview.innerHTML = `<h3>Four-color print preview</h3><div id="iw-flat-host"></div><p class="hint">${vectorMode ? 'Direct SVG boundaries are preserved without pixel sampling.' : `${detail} detail grid · inspect fine regions before confirming.`} Fewer than four distinct colors may be used for a simple image.</p>`;
     actions(true, 'Confirm colors & generate model', 'to-model'); drawRaster();
+    const layerHost = document.createElement('div'); controls.insertBefore(layerHost, $('error'));
+    mountLayerControls(layerHost, () => nozzle, () => layerPreferences, p => { layerPreferences = p; }, valid => { $<HTMLButtonElement>('to-model').disabled = !valid; });
     listen('auto', 'change', () => { automatic = check('auto'); classify(automatic); for (let i = 0; i < 4; i++) { $<HTMLInputElement>(`color-${i}`).value = colors[i]; $(`hex-${i}`).textContent = colors[i]; $<HTMLSelectElement>(`swatch-${i}`).value = ''; } $<HTMLSelectElement>('fill').value = String(fillSlot); drawRaster(); });
     for (let i = 0; i < 4; i++) {
       const update = (swatch: boolean) => { const value = val(swatch ? `swatch-${i}` : `color-${i}`); if (!value) return; colors[i] = value.toUpperCase(); $<HTMLInputElement>(`color-${i}`).value = colors[i]; $(`hex-${i}`).textContent = colors[i]; if (!swatch) $<HTMLSelectElement>(`swatch-${i}`).value = ''; drawRaster(); };
@@ -225,12 +235,14 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     listen('remap', 'click', () => { classify(false); drawRaster(); });
     listen('to-model', 'click', async () => {
       if (busy) return;
-      const result = await run({ action: 'model', raster, palette: colors, backing, nozzle, exploded: false, settings: { ...defaults, width, height, count: 1, tabStyle: 'none', clearance: 0 } });
+      let layers; try { layers = activeLayers(nozzle, layerPreferences); } catch (e) { error(e); return; }
+      const result = await run({ action: 'model', raster, palette: colors, backing, nozzle, layers, exploded: false, settings: { ...defaults, width, height, count: 1, tabStyle: 'none', clearance: 0 } });
       if (!result) return; model = result.model; step = 3; plate = 0; render();
     });
   }
   function renderModel() {
-    controls.insertAdjacentHTML('beforeend', `<h3>Confirm the flat model</h3><p class="hint">${+width.toFixed(3)} × ${+height.toFixed(3)} mm<br>${model!.layer.toFixed(2)} mm layer height · ${nozzle} mm nozzle<br><b>7 backing layers</b> in AMS ${backing + 1}<br><b>3 color layers</b> · ${(10 * model!.layer).toFixed(1)} mm total<br>${vectorMode ? 'Direct SVG geometry' : `${detail} raster detail`}</p><p class="hint">Each color is solid geometry, not a texture. All colors finish at the same flat top surface.</p><p class="hint">Verified closed volumes and full image coverage. Drag the 3D view to inspect the top, backing and edges.</p>`);
+    const layers = modelLayers(model!), thickness = layerThickness(layers);
+    controls.insertAdjacentHTML('beforeend', `<h3>Confirm the flat model</h3><p class="hint">${+width.toFixed(3)} × ${+height.toFixed(3)} mm<br>${formatLayerMm(model!.layer)} mm layer height · ${nozzle} mm nozzle<br><b>${layers.backingLayers} backing layers</b> in AMS ${backing + 1} · ${formatLayerMm(thickness.backingThickness)} mm<br><b>${layers.colorLayers} color layers</b> · ${formatLayerMm(thickness.colorThickness)} mm<br>${formatLayerMm(thickness.totalThickness)} mm total<br>${vectorMode ? 'Direct SVG geometry' : `${detail} raster detail`}</p><p class="hint">Each color is solid geometry, not a texture. All colors finish at the same flat top surface.</p><p class="hint">Verified closed volumes and full image coverage. Drag the 3D view to inspect the top, backing and edges.</p>`);
     preview.innerHTML = '<h3>Model preview · actual thickness</h3><div id="iw-viewer" class="iw-viewer"></div><details><summary>Top view</summary><div id="iw-flat-host"></div></details>';
     actions(true, 'Confirm model & choose cuts', 'to-cuts'); drawRaster(); showViewer(model!);
     listen('to-cuts', 'click', () => { step = 4; pattern = undefined; render(); });
@@ -252,13 +264,14 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
       if (busy) return;
       try { pattern = editor!.getPattern(); cutSettings = { ...pattern.settings }; }
       catch (e) { error(e); return; }
-      const result = await run({ action: 'model', raster, palette: colors, backing, nozzle, exploded: exploded ? pieceLayout === 'assembled' ? 'packed' : pieceLayout : 'assembled', settings: pattern.settings });
+      const result = await run({ action: 'model', raster, palette: colors, backing, nozzle, layers: modelLayers(model!), exploded: exploded ? pieceLayout === 'assembled' ? 'packed' : pieceLayout : 'assembled', settings: pattern.settings, pattern });
       if (!result) return; model = result.model; step = 5; plate = 0; render();
     });
   }
   function renderDownload() {
     const m = model!;
-    controls.insertAdjacentHTML('beforeend', `<h3>Printable puzzle pieces</h3>${select('layout', 'Piece arrangement', [['packed', 'Packed · efficient plate layout'], ['picture', 'Picture · original positions, slightly spaced'], ['assembled', 'Assembled · cut tolerance only']], m.layout)}<p class="hint">Picture keeps the cut preview arrangement and adds space without resizing the pieces. Larger pictures are split into nearby groups to fit 256 × 256 mm plates.</p><p class="hint">${m.pieces.length} pieces · ${m.plates} plate${m.plates === 1 ? '' : 's'}<br>${m.layer.toFixed(2)} mm layers · ${(10 * m.layer).toFixed(1)} mm thick<br>Cut tolerance: ${m.clearance} mm<br>${m.exploded ? `Exploded: 2 mm extra spacing.<br>${m.layout === 'picture' ? 'Piece outlines' : 'Bounding boxes'} separated by ≥ ${m.spacing.toFixed(2)} mm.` : 'Assembled layout · explosion off.'}</p><p class="hint">Every exported color volume passed closed-boundary, winding and coverage checks. Download contains one multipart object per puzzle piece.</p><p class="iw-warning">In Bambu Studio, keep color parts together, map AMS slots 1–4, and use ${m.layer.toFixed(2)} mm for both first and subsequent layers. Verify printer bed exclusions, brim space and sliced colors before printing. This file contains geometry, not G-code.</p><p class="hint">${m.plates > 1 ? 'The ZIP contains one 3MF per plate. Open and print them separately. The whole-picture overview shows how the groups join; exports use the individual plate positions.' : '3MF preserves millimeters, geometry and color-part assignments.'}</p>`);
+    const layers = modelLayers(m), thickness = layerThickness(layers);
+    controls.insertAdjacentHTML('beforeend', `<h3>Printable puzzle pieces</h3>${select('layout', 'Piece arrangement', [['packed', 'Packed · efficient plate layout'], ['picture', 'Picture · original positions, slightly spaced'], ['assembled', 'Assembled · cut tolerance only']], m.layout)}<p class="hint">Picture keeps the cut preview arrangement and adds space without resizing the pieces. Larger pictures are split into nearby groups to fit 256 × 256 mm plates.</p><p class="hint">${m.pieces.length} pieces · ${m.plates} plate${m.plates === 1 ? '' : 's'}<br>${formatLayerMm(m.layer)} mm layers · ${formatLayerMm(thickness.totalThickness)} mm thick<br>${layers.backingLayers} backing layers + ${layers.colorLayers} color layers<br>Cut tolerance: ${m.clearance} mm<br>${m.exploded ? `Exploded: 2 mm extra spacing.<br>${m.layout === 'picture' ? 'Piece outlines' : 'Bounding boxes'} separated by ≥ ${m.spacing.toFixed(2)} mm.` : 'Assembled layout · explosion off.'}</p><p class="hint">Every exported color volume passed closed-boundary, winding and coverage checks. Download contains one multipart object per puzzle piece.</p><p class="iw-warning">In Bambu Studio, keep color parts together, map AMS slots 1–4, and use ${formatLayerMm(m.layer)} mm for both first and subsequent layers. Verify printer bed exclusions, brim space and sliced colors before printing. This file contains geometry, not G-code.</p><p class="hint">${m.plates > 1 ? 'The ZIP contains one 3MF per plate. Open and print them separately. The whole-picture overview shows how the groups join; exports use the individual plate positions.' : '3MF preserves millimeters, geometry and color-part assignments.'}</p>`);
     preview.innerHTML = `<h3>Final plate preview</h3>${select('plate', 'Plate', [...(m.layout === 'picture' && m.plates > 1 ? [['-1', 'Whole picture · assembly overview'] as [string, string]] : []), ...Array.from({ length: m.plates }, (_, i) => [String(i), `Plate ${i + 1}`] as [string, string])], String(plate))}<div id="iw-viewer" class="iw-viewer"></div><p class="iw-legend">Drag to rotate · scroll to zoom. Piece orientation and dimensions are preserved.</p>`;
     actions(true, m.plates > 1 ? 'Download plate ZIP' : 'Download multicolor 3MF', 'download'); showViewer(m);
     listen('plate', 'change', () => { plate = +val('plate'); showViewer(m); });
@@ -286,6 +299,7 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     try {
       const saved = await readImageSession(); if (disposed) return;
       const s = saved.state, c = saved.cache;
+      if (s?.layerPreferences && typeof s.layerPreferences.custom === 'boolean') layerPreferences = s.layerPreferences;
       if (s?.version === 1 && !(saved.source instanceof Blob)) {
         ({ width, height, edge, nozzle, size, zoom, cropX, cropY, aspect, detail, vectorMode, fillSlot, autoFill, automatic, colors, backing, exploded, plate, pieceLayout, cutSettings } = s);
       }

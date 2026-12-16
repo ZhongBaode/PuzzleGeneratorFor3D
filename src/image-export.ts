@@ -1,7 +1,16 @@
 import { strToU8, zipSync } from 'fflate';
 import { positionedVertices, type Model } from './image-model';
 import { escapeXml as esc } from './svg';
+import { modelLayers, layerThickness } from './image-layers';
 const f = (v: number) => String(+v.toFixed(9));
+function layerMetadata(model: Model) {
+  const s = modelLayers(model);
+  return { layerHeight: s.layerHeight, backingLayers: s.backingLayers, imageLayers: s.colorLayers, colorLayers: s.colorLayers, ...layerThickness(s) };
+}
+function layerInstructions(model: Model) {
+  const s = modelLayers(model), t = layerThickness(s);
+  return `Backing: ${s.backingLayers} layers (${t.backingThickness} mm); image: ${s.colorLayers} layers (${t.colorThickness} mm); total: ${t.totalThickness} mm.`;
+}
 /** Core 3MF assemblies retain one independently movable object per piece and one material volume per color. */
 export function exportPlate(model: Model, plate: number): Uint8Array {
   const resources: string[] = [], items: string[] = [], config: string[] = []; let id = 2;
@@ -32,19 +41,21 @@ export function exportPlate(model: Model, plate: number): Uint8Array {
       filament_colour: model.palette, filament_type: ['PLA', 'PLA', 'PLA', 'PLA'], filament_diameter: ['1.75', '1.75', '1.75', '1.75'],
       nozzle_diameter: [String(model.nozzle)], layer_height: String(model.layer), initial_layer_print_height: String(model.layer),
     })),
-    'Metadata/puzzle.json': strToU8(JSON.stringify({ generator: 'Puzzle Foundry', units: 'mm', width: model.width, height: model.height, nozzle: model.nozzle, layerHeight: model.layer, backingLayers: 7, imageLayers: 3, backingSlot: model.backing + 1, palette: model.palette, source: model.source, sourceGrid: model.sourceGrid, layout: model.layout, clearance: model.clearance, extraSpacing: model.exploded ? 2 : 0, minimumPieceGap: model.spacing, minimumPackedGap: model.layout === 'packed' ? model.spacing : undefined, plate: plate + 1, plates: model.plates, pieceIds: model.pieces.filter(p => p.plate === plate).map(p => p.id + 1) })),
+    'Metadata/puzzle.json': strToU8(JSON.stringify({ generator: 'Puzzle Foundry', units: 'mm', width: model.width, height: model.height, nozzle: model.nozzle, ...layerMetadata(model), backingSlot: model.backing + 1, palette: model.palette, source: model.source, sourceGrid: model.sourceGrid, layout: model.layout, clearance: model.clearance, extraSpacing: model.exploded ? 2 : 0, minimumPieceGap: model.spacing, minimumPackedGap: model.layout === 'packed' ? model.spacing : undefined, plate: plate + 1, plates: model.plates, puzzle:model.puzzle, pieceIds: model.pieces.filter(p => p.plate === plate).map(p => p.id + 1) })),
   });
 }
 export function exportModel(model: Model) {
+  if(model.puzzle?.settings.variationBeta&&!model.puzzle.fitCheck?.passed)throw new Error('Beta wrong-fit check must pass before export.');
   if (model.plates === 1) return { bytes: exportPlate(model, 0), filename: 'image-puzzle.3mf', type: 'model/3mf' };
   const files: Record<string, Uint8Array> = {};
   for (let i = 0; i < model.plates; i++) files[`image-puzzle-plate-${i + 1}.3mf`] = exportPlate(model, i);
-  files['PRINT-README.txt'] = strToU8(`Open each 3MF separately in Bambu Studio. Use a ${model.nozzle} mm nozzle and ${model.layer} mm for both first and subsequent layers. Map AMS slots 1–4 to the four chosen colors. Backing: 7 layers; image: 3 layers. Keep each piece as a multipart object; do not drop its color volumes to the bed independently. Inspect the sliced layer and filament assignments before printing. No printer profile or G-code is included.`);
+  files['PRINT-README.txt'] = strToU8(`Open each 3MF separately in Bambu Studio. Use a ${model.nozzle} mm nozzle and ${model.layer} mm for both first and subsequent layers. Map AMS slots 1–4 to the four chosen colors. ${layerInstructions(model)} Keep each piece as a multipart object; do not drop its color volumes to the bed independently. Inspect the sliced layer and filament assignments before printing. No printer profile or G-code is included.`);
   return { bytes: zipSync(files), filename: 'image-puzzle-plates.zip', type: 'application/zip' };
 }
 
 /** OBJ is supplied as a ZIP because its four material colors live in a companion MTL file. */
 export function exportObj(model: Model) {
+  if(model.puzzle?.settings.variationBeta&&!model.puzzle.fitCheck?.passed)throw new Error('Beta wrong-fit check must pass before export.');
   const files: Record<string, Uint8Array> = {};
   const mtl = model.palette.map((hex, i) => {
     const color = [1, 3, 5].map(n => (parseInt(hex.slice(n, n + 2), 16) / 255).toFixed(6));
@@ -66,6 +77,8 @@ export function exportObj(model: Model) {
     files[`${name}.obj`] = strToU8(lines.join('\n'));
     files[`${name}.mtl`] = strToU8(mtl);
   }
-  files['PRINT-README.txt'] = strToU8(`Coordinates are millimeters, Z up. Keep each OBJ beside its matching MTL when importing. Four material names AMS_1 through AMS_4 correspond to the confirmed palette. Each Piece object contains backing and color groups; preserve their relative positions. Use a ${model.nozzle} mm nozzle and ${model.layer} mm first and subsequent layers (7 backing + 3 image layers). OBJ importers may ignore MTL or split multipart objects; use the companion 3MF export for stronger material/AMS metadata. Map the four actual filaments and inspect the sliced layers before printing. Each OBJ/MTL pair is a separate plate.`);
+  files['PRINT-README.txt'] = strToU8(`Coordinates are millimeters, Z up. Keep each OBJ beside its matching MTL when importing. Four material names AMS_1 through AMS_4 correspond to the confirmed palette. Each Piece object contains backing and color groups; preserve their relative positions. Use a ${model.nozzle} mm nozzle and ${model.layer} mm first and subsequent layers. ${layerInstructions(model)} OBJ importers may ignore MTL or split multipart objects; use the companion 3MF export for stronger material/AMS metadata. Map the four actual filaments and inspect the sliced layers before printing. Each OBJ/MTL pair is a separate plate.`);
+  files['model-settings.json'] = strToU8(JSON.stringify({ units: 'mm', nozzle: model.nozzle, ...layerMetadata(model), backingSlot: model.backing + 1 }));
+  if(model.puzzle)files['puzzle-settings.json']=strToU8(JSON.stringify(model.puzzle));
   return { bytes: zipSync(files), filename: 'image-puzzle-obj.zip', type: 'application/zip' };
 }

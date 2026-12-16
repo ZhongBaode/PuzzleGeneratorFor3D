@@ -40,7 +40,7 @@ test('target piece size updates counts and survives refresh', async ({ page }) =
   await expect(page.locator('#stat-count')).toHaveText('12');
   await expect(page.locator('#pieceSize')).toHaveValue('50');
   await page.locator('#pieceSize').fill('1');
-  await expect(page.locator('#error')).toContainText('at most 200');
+  await expect(page.locator('#error')).toContainText('at most 500');
   await expect(page.locator('#download')).toBeDisabled();
   await page.locator('[data-reset="pieceSize"]').click();
   await expect(page.locator('#stat-count')).toHaveText('20');
@@ -186,6 +186,7 @@ test('local app: live controls, matching exports, errors and mobile layout', asy
 
 test('presets persist and support rename, update, duplicate, import and delete', async ({ page }) => {
   await page.goto('./?mode=svg'); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  const starterCount=await page.locator('#preset-select option').count();
   await page.locator('#preset-name').fill('My saved puzzle'); await page.locator('#save-preset').click();
   await expect(page.locator('#preset-select option:checked')).toHaveText('My saved puzzle');
   await page.reload(); await expect(page.locator('#status-text')).toHaveText('Geometry ready');
@@ -200,11 +201,11 @@ test('presets persist and support rename, update, duplicate, import and delete',
   await page.locator('#duplicate-preset').click(); await expect(page.locator('#preset-select option:checked')).toHaveText('Renamed puzzle (copy)');
   const dp = page.waitForEvent('download'); await page.locator('#export-presets').click(); const download = await dp;
   const stream = await download.createReadStream(); let json = ''; for await (const chunk of stream!) json += chunk;
-  const data = JSON.parse(json); expect(data.presets.length).toBe(5); expect(data.presets[3].settings.seed).toBe('preset-updated');
+  const data = JSON.parse(json); expect(data.presets.length).toBe(starterCount+2); expect(data.presets.find((p:any)=>p.name==='Renamed puzzle').settings.seed).toBe('preset-updated');
   await page.locator('#preset-file').setInputFiles({ name: 'presets.json', mimeType: 'application/json', buffer: Buffer.from(json) });
-  await expect(page.locator('#preset-select option')).toHaveCount(10);
-  await page.locator('#delete-preset').click(); await expect(page.locator('#preset-select option')).toHaveCount(9);
-  await page.reload(); await expect(page.locator('#preset-select option')).toHaveCount(9);
+  await expect(page.locator('#preset-select option')).toHaveCount((starterCount+2)*2);
+  await page.locator('#delete-preset').click(); await expect(page.locator('#preset-select option')).toHaveCount((starterCount+2)*2-1);
+  await page.reload(); await expect(page.locator('#preset-select option')).toHaveCount((starterCount+2)*2-1);
 });
 
 test('aspect lock, custom rows, random sizes and both SVG modes', async ({ page }) => {

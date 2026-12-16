@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "tsx --test tests/geometry.test.ts tests/image-model.test.ts",
+    "test": "tsx --test --test-concurrency=1 tests/geometry.test.ts tests/image-model.test.ts tests/advanced.test.ts tests/connectors.test.ts tests/custom-connectors.test.ts",
     "test:browser": "playwright test",
     "generate:patterns": "tsx scripts/generate-cut-library.ts"
   },

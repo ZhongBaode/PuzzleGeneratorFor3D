@@ -1,6 +1,6 @@
 import './style.css';
 import './numeric.css';
-import { defaults, families, layout, validateSettings, type Settings } from './settings';
+import { defaults, families, layout, usesHProfiles, validateSettings, type Settings } from './settings';
 import { type Pattern, type Diagnostic } from './geometry';
 import { cuttingMask, cuttingMaskError, escapeXml, exportSvg, palette, pathData, svgFilename } from './svg';
 import { parsePresets, readPresets, writePresets, type Preset } from './presets';
@@ -22,6 +22,13 @@ const icon = (name: string) => {
   return `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths.plus}</svg>`;
 };
 const number = (key: keyof Settings, label: string, min: number, max: number, step = 1, unit = '') => `<div class="field numeric-field"><label for="${key}">${label}${unit ? `<small>${unit}</small>` : ''}</label><div class="numeric-input"><input data-setting="${key}" id="${key}" type="number" min="${min}" max="${max}" step="${step}" /><button type="button" data-reset="${key}" aria-label="Reset ${label} to default" title="Reset to ${defaults[key]}${unit ? ` ${unit}` : ''}">↺</button></div><input data-slider="${key}" type="range" min="${min}" max="${max}" step="${step}" aria-label="${label} slider" /></div>`;
+const knobDistributions = [
+  {name:'X position',mean:'knobXMean',spread:'knobXSpread',maximum:'knobOffsetX',unit:'mm',ends:'Left / right'},
+  {name:'Y position',mean:'knobYMean',spread:'knobYSpread',maximum:'knobOffsetY',unit:'mm',ends:'Up / down'},
+  {name:'Toward / away',mean:'knobCenterMean',spread:'knobCenterSpread',maximum:'knobOffsetCenter',unit:'mm',ends:'Second / first neighboring piece'},
+  {name:'Rotation',mean:'knobRotationMean',spread:'knobRotationSpread',maximum:'knobRotation',unit:'degrees',ends:'Counterclockwise / clockwise'},
+] as const;
+const distributionControl = (d:typeof knobDistributions[number]) => `<details class="distribution-card" data-distribution="${d.mean}"><summary>${d.name} distribution</summary><svg class="distribution-graph" role="img" aria-label="${d.name} distribution preview" viewBox="0 0 240 86"></svg><div class="distribution-labels"><span>− maximum</span><span>usual</span><span>+ maximum</span></div><p class="distribution-caption"></p>${number(d.mean,`${d.name} curve peak`,-100,100,1,'%')}${number(d.spread,`${d.name} curve width`,5,100,.1,'%')}</details>`;
 const toggle = (key: keyof Settings, label: string) => `<label class="toggle"><span>${label}</span><input data-setting="${key}" id="${key}" type="checkbox" /><span class="switch" aria-hidden="true"></span></label>`;
 const select = (key: keyof Settings, label: string, options: [string, string][]) => `<label class="field"><span>${label}</span><select data-setting="${key}" id="${key}">${options.map(([value, text]) => `<option value="${value}">${text}</option>`).join('')}</select></label>`;
 
@@ -32,7 +39,7 @@ $('#app').innerHTML = `
   </header>
   <main class="workspace">
     <aside class="settings-panel" aria-label="Puzzle settings">
-      <div class="panel-intro"><span class="eyebrow">MAKE IT FIT</span><h1>A pattern of your own.</h1><p>From a blank canvas to interlocking pieces.<br>Every measurement, in millimeters.</p></div>
+      <div class="panel-intro"><span class="eyebrow">MAKE IT FIT</span><h1>A pattern of your own.</h1><p>From a blank canvas to interlocking pieces.<br>Every measurement, in millimeters.</p><button type="button" class="secondary full" id="svg-tolerance-test">Download a tolerance test · A1</button></div>
       <details open class="section"><summary><span class="section-index">01</span> Pattern <span class="chevron">⌄</span></summary><div class="section-body">
         <div class="two-col">${number('width', 'Width', 10, 2000, 0.1, 'mm')}${number('height', 'Height', 10, 2000, 0.1, 'mm')}</div>
         ${toggle('aspectLock', 'Lock aspect ratio')}
@@ -41,7 +48,7 @@ $('#app').innerHTML = `
         <p class="hint" id="piece-size-hint"></p>
         <div class="field"><span>Piece count <small>requested</small></span><div class="count-chips">${[4, 9, 16, 25, 36, 49, 64, 100, 200, 250, 500].map(n => `<button type="button" data-count="${n}">${n}</button>`).join('')}</div></div>
         ${number('count', 'Custom count', 1, 500)}
-        ${select('geometry', 'Piece geometry', [['rectangular', 'Rectangular'], ['voronoi', 'Voronoi'], ['h2','H-inspired · varied knobs'], ['h4','Four-knob H'], ['compatible','Compatible rectangles'], ['classic','Classic jigsaw'], ['mixed','Mixed pieces · 200+']])}
+        ${select('geometry', 'Piece geometry', [['rectangular', 'Rectangular'], ['voronoi', 'Voronoi'], ['h2','H-inspired · varied knobs'], ['smoothH','Smooth H · single knob'], ['keyedH','Keyed H · experimental'], ['h4','Four-knob H'], ['compatible','Compatible rectangles'], ['classic','Classic jigsaw'], ['mixed','Mixed pieces · 200+']])}
         <p class="hint" id="mixed-guard"></p><button id="enable-mixed" class="secondary">Use 200+ pieces & enable mixed layout</button>
         <div id="mixed-controls"><button type="button" id="reset-mix" class="secondary">Reset mix to 50/50 H & rectangles</button>${families.map(f=>`${toggle(f.enabled,f.name)}${number(f.weight,'Requested weight',0,100,1,'%')}`).join('')}<p class="hint">Enabled weights are normalized. Families are scattered, not grouped in bands. Compound H connections can require more compatible rectangles.</p></div>
         <div class="family-stats" id="family-summary"></div>
@@ -53,6 +60,9 @@ $('#app').innerHTML = `
         ${toggle('jitterEnabled', 'Enable grid jitter')}
         ${number('jitter', 'Grid jitter', 0, 0.8, 0.01)}
         <p class="hint" id="jitter-hint"></p>
+        <p id="smooth-info" class="hint" hidden>One rounded knob per seam. The neck and head curve differently on each side. The seed shuffles 120 profiles. Use at least 15 mm per base side and calibrate the fit before printing a full puzzle.</p>
+        <p id="keyed-info" class="hint" hidden>Keyed H uses wider heads on shorter knobs. The waves beside each neck help block incorrect matches. Each piece needs at least 15 mm per side before knobs. The profiles control depth, neck and seam shape. Tune clearance on a test print. Never force a mismatch.</p>
+        <div id="standard-seams" style="display:contents">
         ${toggle('curvatureEnabled', 'Enable seam curvature')}
         ${number('seamCurvature', 'Seam curvature', 0, 20, 0.1, 'mm')}
         ${toggle('seamSubset','Curve only some pieces')}
@@ -61,19 +71,23 @@ $('#app').innerHTML = `
         ${number('waveCycles','Wave cycles',.5,2,.25)}
         <p class="hint" id="curvature-description">Bends internal seams independently of grid jitter, including rectangular and Poisson patterns. 0 keeps straight seams. Bends are seeded and limited to available space; the outer border stays straight.</p>
         <p class="hint" id="curve-hint"></p>
-        <div class="two-col">${number('knobOffsetX','Knob position variation X',0,1000,.1,'mm')}${number('knobOffsetY','Knob position variation Y',0,1000,.1,'mm')}</div><p class="hint">Maximum seeded displacement along each shared edge. The limit follows the base piece size; each connector is additionally constrained by its shape, neighboring pieces, and a corner buffer. Zero keeps its usual position.</p>
+        <div class="two-col">${number('knobOffsetX','Knob position variation X',0,1000,.1,'mm')}${number('knobOffsetY','Knob position variation Y',0,1000,.1,'mm')}</div>${number('knobOffsetCenter','Knob variation toward / away from center',0,1000,.1,'mm')}${number('knobRotation','Maximum knob rotation',0,45,.1,'°')}<p class="hint">X and Y move knobs along their shared edges. Center variation moves each knob perpendicular to its edge, toward one piece center and away from its neighbor. By default, movement and rotation follow a bell-shaped distribution centered on the usual position and orientation. They are seeded and use the same outline for the matching socket. The limit follows the base piece size; each connector is additionally constrained by its shape, neighboring pieces, and a corner buffer. Zero keeps its usual position.</p>
+        <details class="distribution-settings"><summary>Adjust variation distributions</summary><p class="hint">Each graph shows the requested distribution before geometry limits. Peak chooses the most likely value; width sets its standard deviation. Both are percentages of that variation's maximum. The normal curve is truncated at the maximum; constraints can reduce the final movement.</p>${knobDistributions.map(distributionControl).join('')}</details>
         ${toggle('variationBeta', 'Beta · subtle piece variations')}
         <div id="variation-controls">${number('variationStrength','Variation strength',1,100,1,'%')}<div id="connector-tools"></div><p class="hint">Long, round and slightly off-center profiles have comparable head sizes. Toggle individual variants or edit a copy. The former comma hooks have been replaced with gently offset bases.</p>${knobFamilies.map(f=>`${toggle(f.enabled,f.name+' connectors')}${number(f.weight,'Relative connector weight',0,100,1)}<div class="connector-gallery" data-knob-gallery="${f.id}"></div>`).join('')}${toggle('randomNecks','Randomize connector necks')}<div id="neck-controls"><p class="hint">1× keeps the profile’s neck. Width, height and roundness are varied independently, once per shared connection. Unsafe narrow necks are rejected.</p><div class="two-col">${number('neckWidthMin','Minimum neck width',.7,1.3,.01,'×')}${number('neckWidthMax','Maximum neck width',.7,1.3,.01,'×')}</div><div class="two-col">${number('neckHeightMin','Minimum neck height',.75,1.25,.01,'×')}${number('neckHeightMax','Maximum neck height',.75,1.25,.01,'×')}</div><div class="two-col">${number('neckRadiusMin','Minimum neck roundness',.65,1.35,.01,'×')}${number('neckRadiusMax','Maximum neck roundness',.65,1.35,.01,'×')}</div></div><p class="hint">Interior pieces usually have two outward connectors; zero through four is possible. Edge pieces have fewer connections and straight borders. Fit checks ignore colors and do not guarantee printed fit.</p><div id="profile-summary"></div><p class="hint" id="fit-check-summary"></p><button type="button" id="retry-variation" class="secondary">New seed & retry</button></div>
+        </div>
         <button type="button" id="cancel-pattern" class="secondary" hidden>Stop pattern generation</button>
         <label class="field"><span>Random seed <small>repeatable by design</small></span><div class="input-action"><input id="seed" data-setting="seed" type="text" maxlength="120" spellcheck="false" /><button id="new-seed" title="New seed" aria-label="New seed">${icon('shuffle')}</button></div></label>
       </div></details>
       <details open class="section"><summary><span class="section-index">02</span> Tabs & fit <span class="chevron">⌄</span></summary><div class="section-body">
+        <div id="standard-tabs" style="display:contents">
         ${select('tabStyle', 'Tab style', [['jigsaw', 'Jigsaw · rounded'], ['rectangular', 'Rectangular · keyed'], ['triangular', 'Triangular · arrowhead'], ['none', 'None · no tabs']])}
         ${number('tabSize', 'Tab depth', 0.5, 100, 0.1, 'mm')}
         ${toggle('randomTabs', 'Random tab sizes')}
         <div class="two-col" id="random-range">${number('tabMin', 'Minimum depth', 0.5, 100, 0.1, 'mm')}${number('tabMax', 'Maximum depth', 0.5, 100, 0.1, 'mm')}</div>
         <p class="hint" id="tab-hint">Tabs are sized to fit their seam. Outer edges stay straight.</p>
         <p class="hint" id="tab-limit-hint"></p>
+        </div>
         ${number('clearance', 'Fit clearance / tab margin', 0, 3, 0.01, 'mm')}
         ${toggle('autoClearance', 'Automatically reduce unsafe clearance')}
         ${toggle('customFits', 'Use custom fit suggestions')}
@@ -171,6 +185,9 @@ function syncControls() {
   }
   for (const chip of document.querySelectorAll<HTMLButtonElement>('[data-count]')) { chip.classList.toggle('active', +chip.dataset.count! === settings.count); chip.setAttribute('aria-pressed', String(+chip.dataset.count! === settings.count)); }
   const rect = settings.geometry !== 'voronoi', grid = settings.distribution === 'grid', advanced=!['rectangular','voronoi'].includes(settings.geometry);
+  $('#standard-seams').hidden = $('#standard-tabs').hidden = usesHProfiles(settings.geometry);
+  $('#keyed-info').hidden = settings.geometry !== 'keyedH';
+  $('#smooth-info').hidden = settings.geometry !== 'smoothH';
   const actual=layout(settings).rows*layout(settings).columns;
   $<HTMLOptionElement>('#geometry option[value="mixed"]').disabled = actual<200;
   $('#mixed-guard').textContent = actual<200?'Mixed layouts need at least 200 actual pieces. The action below explicitly increases the count.':advanced?'Families are scattered. H-inspired pieces favor opposite outward sides, with varied counts. Outer borders stay straight.':'';
@@ -229,6 +246,19 @@ function updateExportControls() {
   $('#export-hint').textContent = problem || (mask ? 'Filled cutting channels only: subtract these from the model to keep the puzzle pieces. Gap width is the actual clearance. Decorations and stroke width are disabled to protect cutter geometry.' : settings.exportMode === 'pieces' ? 'Filled puzzle pieces to KEEP. Use CAD intersection, not subtraction. Using these as a negative cutter removes the pieces and leaves the gaps.' : 'Nominal centerlines and outer boundary, not a negative cutter. Use Cutting mask for Bambu Cut / negative parts.');
   $<HTMLButtonElement>('#download').disabled = !valid || !!problem;
 }
+function updateDistributionGraphs() {
+  for (const d of knobDistributions) {
+    const card=$<HTMLElement>(`[data-distribution="${d.mean}"]`), mean=settings[d.mean], spread=settings[d.spread], maximum=settings[d.maximum];
+    if (![mean,spread,maximum].every(Number.isFinite) || spread<=0) continue;
+    const points=Array.from({length:121},(_,i)=>{
+      const value=-100+i*200/120, height=Math.exp(-.5*((value-mean)/spread)**2);
+      return `${i*2},${(72-height*62).toFixed(2)}`;
+    }).join(' ');
+    card.querySelector('svg')!.innerHTML=`<path d="M0 72H240" class="distribution-axis"/><path d="M120 4V72" class="distribution-zero"/><polyline points="${points}" class="distribution-curve"/>`;
+    const peak=maximum*mean/100, width=maximum*spread/100;
+    card.querySelector('.distribution-caption')!.textContent=maximum>0?`${d.ends} · peak ${peak.toFixed(2)} ${d.unit}, width ${width.toFixed(2)} ${d.unit}.`:`${d.ends} · set a maximum above zero to apply this curve.`;
+  }
+}
 function syncNumericControls() {
   // Hide the whole field (including its slider/reset), keeping available switches visible.
   for (const input of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setting]')) {
@@ -259,9 +289,9 @@ function syncNumericControls() {
   for (const slider of document.querySelectorAll<HTMLInputElement>('[data-slider]')) {
     const key = slider.dataset.slider as keyof Settings;
     const input = $<HTMLInputElement>(`#${key}`);
-    if (key === 'knobOffsetX' || key === 'knobOffsetY') {
+    if (key === 'knobOffsetX' || key === 'knobOffsetY' || key === 'knobOffsetCenter') {
       const grid = layout(settings);
-      const spacing = key === 'knobOffsetX' ? settings.width / grid.columns : settings.height / grid.rows;
+      const spacing = key === 'knobOffsetX' ? settings.width / grid.columns : key === 'knobOffsetY' ? settings.height / grid.rows : Math.min(settings.width / grid.columns, settings.height / grid.rows);
       const maximum = Math.max(0, Math.floor((spacing / 2 - Math.max(.5, spacing * .05)) * 10) / 10);
       slider.max = String(maximum); input.max = slider.max;
       if (Number.isFinite(settings[key]) && settings[key] > maximum) { settings[key] = maximum; input.value = String(maximum); }
@@ -279,6 +309,7 @@ function syncNumericControls() {
     slider.disabled = input.disabled;
     $<HTMLButtonElement>(`[data-reset="${key}"]`).disabled = input.disabled;
   }
+  updateDistributionGraphs();
   const capacity = pattern?.tabCapacity;
   $('#tab-limit-hint').textContent = capacity && settings.tabStyle !== 'none' ? `Slider limit: ${capacity.max.toFixed(2)} mm for the largest seam; ${capacity.min.toFixed(2)} mm fits every seam. Typed values above these limits are capped geometrically. Limits update after generation.` : 'Tab sliders adapt to seam length, piece proportions, and tab style.';
   const grid = layout(settings);
@@ -358,6 +389,10 @@ function render() {
   const p = pattern, s = p.settings, maskView = settings.previewMode === 'mask', pieces = settings.previewMode !== 'cut';
   const totalWeight=families.reduce((sum,f)=>sum+(s[f.enabled]?s[f.weight]:0),0)||1;
   $('#family-summary').innerHTML=p.familyCounts?`<table><caption>Piece families · ${p.pieces.length} pieces</caption><thead><tr><th>Family</th><th>Wanted</th><th>Count</th><th>Actual</th></tr></thead><tbody>${families.map(f=>`<tr><td>${f.name}</td><td>${s.geometry==='mixed'?((s[f.enabled]?s[f.weight]:0)/totalWeight*100).toFixed(1)+'%':'—'}</td><td>${p.familyCounts![f.id]||0}</td><td>${((p.familyCounts![f.id]||0)/p.pieces.length*100).toFixed(1)}%</td></tr>`).join('')}</tbody></table><p class="hint">Boundary pieces have straight outside edges. Counts may differ from requested weights to keep all connections compatible.</p>`:'';
+  if (usesHProfiles(s.geometry)) {
+    const seams = p.edges.filter(e => e.keyIndex !== undefined);
+    $('#family-summary').textContent = `${new Set(seams.map(e => e.keyIndex)).size} distinct profiles across ${seams.length} seams.`;
+  }
   const fc=p.fitCheck;
   const profileTotal=Object.values(p.connectorCounts||{}).reduce((a,b)=>a+b,0)||1;
   const available=getProfiles(s).filter(v=>!s.disabledVariants?.includes(v.id)&&knobFamilies.some(f=>f.id===v.family&&s[f.enabled]&&s[f.weight]>0));
@@ -414,6 +449,7 @@ for (const input of document.querySelectorAll<HTMLInputElement | HTMLSelectEleme
   const k = input.dataset.setting as keyof Settings;
   const value = input instanceof HTMLInputElement && input.type === 'checkbox' ? input.checked : input instanceof HTMLInputElement && (input.type === 'number' || input.type === 'range') ? input.valueAsNumber : input.value;
   (settings as unknown as Record<string, unknown>)[k] = value;
+  if (k === 'geometry' && usesHProfiles(settings.geometry)) settings.variationBeta = false;
   if(k==='variationBeta'&&value&&settings.tabStyle==='none')settings.tabStyle='jigsaw';
   if (k === 'exportMode' && value === 'mask') settings.previewMode = 'mask';
   if (k === 'aspectLock' && settings.aspectLock && Number.isFinite(settings.width / settings.height) && settings.width > 0 && settings.height > 0) aspectRatio = settings.width / settings.height;
@@ -571,6 +607,7 @@ async function startImageWorkflow() {
   const close = $<HTMLButtonElement>('#iw-close'); close.textContent = 'SVG-only mode'; close.setAttribute('aria-label', 'Switch to SVG-only mode');
 }
 $('#image-workshop').addEventListener('click', () => { void startImageWorkflow(); });
+$('#svg-tolerance-test').addEventListener('click', async () => (await import('./tolerance-dialog')).openToleranceTest());
 $('#enable-mixed').addEventListener('click',()=>{ settings={...settings,count:200,sizingMode:'count',gridMode:'auto',geometry:'mixed'};syncControls();schedule(); });
 $('#retry-variation').addEventListener('click',()=>{ settings.seed=crypto.randomUUID().slice(0,12); syncControls();schedule(); });
 $('#reset-mix').addEventListener('click',()=>{for(const f of families){(settings as unknown as Record<string,unknown>)[f.enabled]=defaults[f.enabled];(settings as unknown as Record<string,unknown>)[f.weight]=defaults[f.weight];}syncControls();schedule();});

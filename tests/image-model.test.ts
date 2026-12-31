@@ -7,8 +7,44 @@ import { detectPalette, mapRaster, rasterSize, colorRegions, vectorRegions, extr
 import { modelSize, imagePlacement } from '../src/image-composition';
 import { suggestedBackground } from '../src/image-colors';
 import type { VectorImage } from '../src/image-vector';
-import { exportModel, exportPlate, exportObj } from '../src/image-export';
+import { exportModel, exportPlate, exportObj, imageFilenameStem } from '../src/image-export';
 import { activeLayers, defaultLayers, layerThickness, modelLayers, validateLayers, formatLayerMm } from '../src/image-layers';
+import { testLayout, testPair, exportToleranceTest, initialTest } from '../src/tolerance-test';
+
+test('tolerance series preserves exact gap increments and rejects ranges that cannot fit', () => {
+  assert.deepEqual(testLayout(initialTest).map(p => p.clearance), [.15,.16,.17,.18,.19,.20,.21,.22,.23,.24,.25]);
+  assert.throws(() => testLayout({...initialTest, step:.003}), /0.01/);
+  assert.throws(() => testLayout({...initialTest, step:.03}), /exactly/);
+  assert.throws(() => testLayout({...initialTest, max:.63}), /48 pairs/);
+  for (const {clearance} of testLayout(initialTest)) {
+    const [left,right] = testPair(clearance, .4);
+    // Remove the print separation and measure the gap at the straight shoulders.
+    const x = (p:Point[]) => p.filter(v=>v[1]===0).map(v=>v[0]);
+    assert.ok(Math.abs(Math.min(...x(right.outline))-6.5-Math.max(...x(left.outline))-clearance)<.00001);
+  }
+});
+
+test('engraved A1 plates contain closed single-filament parts with separate print positions', () => {
+  for (const nozzle of [.2,.4]) {
+    const files = unzipSync(exportToleranceTest({...initialTest, nozzle, min:0, max:.47}).bytes);
+    const xml = strFromU8(files['3D/3dmodel.model']);
+    assert.equal(xml.match(/<base /g)?.length, 1);
+    const parts = [...xml.matchAll(/<mesh>(.*?)<\/mesh>/g)];
+    assert.equal(parts.length, 96);
+    const boxes: number[][] = [];
+    for (const [,part] of parts) {
+      const vertices = [...part.matchAll(/<vertex x="(.*?)" y="(.*?)" z="(.*?)"/g)].flatMap(m=>m.slice(1).map(Number));
+      const triangles = [...part.matchAll(/<triangle v1="(.*?)" v2="(.*?)" v3="(.*?)"/g)].flatMap(m=>m.slice(1).map(Number));
+      verifyMesh({vertices,triangles});
+      const x = vertices.filter((_,i)=>i%3===0), y = vertices.filter((_,i)=>i%3===1);
+      assert.deepEqual(new Set(vertices.filter((_,i)=>i%3===2)), new Set([0,1.6,2]));
+      const box = [Math.min(...x),Math.min(...y),Math.max(...x),Math.max(...y)];
+      assert.ok(box.every(v=>v>=10 && v<=246));
+      for (const b of boxes) assert.ok(Math.max(b[0]-box[2],box[0]-b[2],b[1]-box[3],box[1]-b[3])>=2.999);
+      boxes.push(box);
+    }
+  }
+});
 const palette = ['#FFFFFF', '#000000', '#C12E1F', '#0A2989'];
 const raster = { width: 8, height: 4, labels: new Uint8Array([0,0,1,1,2,2,3,3,0,1,1,2,2,3,3,0,1,1,2,2,3,3,0,0,1,2,2,3,3,0,0,1]) };
 const pattern = (extra = {}) => generateWithClearance({ ...defaults, width: 64, height: 36, count: 4, tabStyle: 'jigsaw', tabSize: 2, ...extra });
@@ -140,6 +176,16 @@ test('custom backing and color counts change real Z bounds and preserve color co
 test('custom layer geometry, slicer settings and instructions agree in 3MF and OBJ exports; legacy models keep 7/3', () => {
   const layers = { layerHeight: .12, backingLayers: 11, colorLayers: 5 }, t = layerThickness(layers);
   const m = buildModel(raster, pattern({ width: 256, height: 144 }), palette, 1, .4, true, 150, layers);
+  assert.match(exportModel(m).filename, /-tab-jigsaw-requested-depth-2mm-/);
+  const randomized={...m,puzzle:{...m.puzzle!,settings:{...m.puzzle!.settings,randomTabs:true,tabMin:1.2,tabMax:3.4}}};
+  assert.match(imageFilenameStem(randomized),/-tab-jigsaw-requested-depth-1.2to3.4mm-/);
+  const advanced={...m,puzzle:{...m.puzzle!,settings:{...m.puzzle!.settings,geometry:'h4' as const,tabStyle:'rectangular' as const}}};
+  assert.match(imageFilenameStem(advanced),/-h4-tab-jigsaw-requested-depth-/);
+  const maxPrecision={...randomized,width:2000.123456789,height:2000.123456789,clearance:0.123456789,layer:0.123456789};
+  assert.ok(`${imageFilenameStem(maxPrecision)}-plate-500.3mf`.length<255);
+
+  assert.match(exportModel(m).filename, /tolerance-.*mm-11backing-5color-layer-0\.12mm-nozzle-0\.4mm/);
+  assert.match(exportObj(m).filename, /11backing-5color.*-obj\.zip$/);
   const archive = unzipSync(exportModel(m).bytes), plate = unzipSync(archive[Object.keys(archive).find(f => f.endsWith('.3mf'))!]);
   const meta = JSON.parse(strFromU8(plate['Metadata/puzzle.json'])), settings = JSON.parse(strFromU8(plate['Metadata/project_settings.config']));
   assert.equal(meta.backingLayers, 11); assert.equal(meta.imageLayers, 5); assert.equal(meta.colorLayers, 5);
@@ -153,6 +199,7 @@ test('custom layer geometry, slicer settings and instructions agree in 3MF and O
   assert.match(strFromU8(obj['PRINT-README.txt']), /Backing: 11 layers.*image: 5 layers/);
   const legacy = buildModel(raster, pattern(), palette, 0, .4, false); delete legacy.backingLayers; delete legacy.colorLayers;
   assert.deepEqual(modelLayers(legacy), defaultLayers(.4));
+  assert.match(exportModel(legacy).filename, /7backing-3color/);
   const legacyMeta = JSON.parse(strFromU8(unzipSync(exportPlate(legacy, 0))['Metadata/puzzle.json']));
   assert.equal(legacyMeta.backingLayers, 7); assert.equal(legacyMeta.colorLayers, 3); assert.equal(legacyMeta.totalThickness, 2);
 });
@@ -202,6 +249,10 @@ test('3MF archive contains closed meshes, multipart piece assemblies and four AM
   assert.equal(manifest.backingSlot,4); assert.equal(manifest.backingLayers,7); assert.equal(manifest.imageLayers,3);
   const multiple=buildModel(raster,pattern({width:256,height:144,count:4}),palette,0,.4,true,150);
   const download=exportModel(multiple); assert.match(download.filename,/\.zip$/);
+  const names=Object.keys(unzipSync(download.bytes)).filter(name=>name.endsWith('.3mf'));
+  assert.equal(names.length,multiple.plates);
+  assert.ok(names.every(name=>name.includes('tolerance-') && name.includes('backing-') && name.length<255));
+  assert.ok(new Set(names).size===multiple.plates);
   assert.equal(Object.keys(unzipSync(download.bytes)).filter(p=>p.endsWith('.3mf')).length,multiple.plates);
 });
 test('noisy raster and narrow Voronoi cuts retain watertight solids', () => {

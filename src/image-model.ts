@@ -1,6 +1,6 @@
 import libtess from 'libtess';
 const { GluTesselator, gluEnum, primitiveType, windingRule } = libtess;
-import { area, booleanPaths, type Pattern, type Point, type Edge } from './geometry';
+import { area, booleanPaths, geometryVersion, type Pattern, type Point, type Edge } from './geometry';
 import type { VectorImage } from './image-vector';
 import { updateLayout, type PieceLayout } from './image-layout';
 import { requireFitCheck } from './fit-check';
@@ -212,6 +212,6 @@ export function buildModel(raster: Raster | VectorImage, pattern: Pattern, palet
     pieces.push({ id: p.id, solids, bounds: b, x: 0, y: 0, plate: 0 });
   }
   const layout = typeof exploded === 'boolean' ? exploded ? 'packed' : 'assembled' : exploded;
-  return arrangeModel({ pieces, plates: 1, width, height, layer, backingLayers: layers.backingLayers, colorLayers: layers.colorLayers, nozzle, clearance, exploded: false, layout, source: vector ? 'vector' : 'raster', sourceGrid: vector ? undefined : { width: (raster as Raster).width, height: (raster as Raster).height }, spacing: 0, palette, backing, puzzle:{geometryVersion:pattern.familyCounts||pattern.settings.variationBeta?7:4,settings:pattern.settings,familyCounts:pattern.familyCounts,fitCheck:pattern.fitCheck,variationAttempt:pattern.variationAttempt,curvatureSummary:pattern.curvatureSummary,connectorCounts:pattern.connectorCounts,connectorSubstitutions:pattern.connectorSubstitutions,outgoingHistogram:pattern.outgoingHistogram,connectors:pattern.edges.filter(e=>e.connectors?.length).map(e=>({edge:e.id,outgoingCell:e.outgoingCell,profiles:e.connectors}))} }, pattern, layout, bed);
+  return arrangeModel({ pieces, plates: 1, width, height, layer, backingLayers: layers.backingLayers, colorLayers: layers.colorLayers, nozzle, clearance, exploded: false, layout, source: vector ? 'vector' : 'raster', sourceGrid: vector ? undefined : { width: (raster as Raster).width, height: (raster as Raster).height }, spacing: 0, palette, backing, puzzle:{geometryVersion:geometryVersion(pattern),settings:pattern.settings,familyCounts:pattern.familyCounts,fitCheck:pattern.fitCheck,variationAttempt:pattern.variationAttempt,curvatureSummary:pattern.curvatureSummary,connectorCounts:pattern.connectorCounts,connectorSubstitutions:pattern.connectorSubstitutions,outgoingHistogram:pattern.outgoingHistogram,connectors:pattern.edges.filter(e=>e.connectors?.length).map(e=>({edge:e.id,outgoingCell:e.outgoingCell,profiles:e.connectors}))} }, pattern, layout, bed);
 }
 export { positionedVertices } from './image-placement';

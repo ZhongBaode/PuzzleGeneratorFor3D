@@ -1,6 +1,28 @@
 import { test, expect, type Page } from '@playwright/test';
 import { unzipSync, strFromU8 } from 'fflate';
 import { readFile } from 'node:fs/promises';
+test('tolerance test downloads without an image and validates custom ranges', async ({page}) => {
+  await page.goto('./');
+  await page.locator('#iw-tolerance-test').click();
+  await expect(page.locator('#test-plate g')).toHaveCount(11);
+  await page.locator('.tolerance-dialog').screenshot({path:'artifacts/tolerance-preview.png'});
+  await page.locator('#test-nozzle').selectOption('0.2');
+  await page.locator('#test-max').fill('0.90');
+  await expect(page.locator('#test-download')).toBeDisabled();
+  await page.locator('#test-max').fill('0.19');
+  await page.locator('#test-step').fill('0.02');
+  await expect(page.locator('#test-plate g')).toHaveCount(3);
+  const pending = page.waitForEvent('download');
+  await page.locator('#test-download').click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toContain('0.15-0.19mm-step-0.02-nozzle-0.2mm.3mf');
+  const files = unzipSync(await readFile((await download.path())!));
+  const xml = strFromU8(files['3D/3dmodel.model']);
+  expect(xml.match(/<item /g)).toHaveLength(6);
+  expect(xml).toContain('0.17 mm socket');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#iw-file')).toBeVisible();
+});
 async function upload(page: Page) {
   await page.goto('./');
   
@@ -132,7 +154,7 @@ test('image to verified multicolor 3MF with explicit confirmations and editable 
   await expect(page.locator('#iw-download')).toBeVisible({timeout:30000});
   await expect(page.locator('.iw-controls')).toContainText('2.25 mm');
   const event=page.waitForEvent('download');await page.locator('#iw-download').click();const download=await event;
-  expect(download.suggestedFilename()).toBe('image-puzzle.3mf');
+  expect(download.suggestedFilename()).toMatch(/^image-puzzle-.*mm-.*pieces-.*tolerance-.*mm-\d+backing-\d+color-layer-.*mm-nozzle-.*mm-.*\.3mf$/);
   const files=unzipSync(await readFile((await download.path())!));
   const manifest=JSON.parse(strFromU8(files['Metadata/puzzle.json']));
   expect(manifest.backingSlot).toBe(3);expect(manifest.pieceIds).toHaveLength(4);expect(manifest.clearance).toBe(.25);
@@ -140,7 +162,7 @@ test('image to verified multicolor 3MF with explicit confirmations and editable 
   const parsed=await page.evaluate(xml=>{const doc=new DOMParser().parseFromString(xml,'application/xml');return {errors:doc.querySelectorAll('parsererror').length,items:doc.querySelectorAll('item').length,bases:doc.querySelectorAll('base').length,meshes:doc.querySelectorAll('mesh').length};},xml);
   expect(parsed.errors).toBe(0);expect(parsed.items).toBe(4);expect(parsed.bases).toBe(4);expect(parsed.meshes).toBeGreaterThan(4);
   const objEvent=page.waitForEvent('download');await page.locator('#iw-download-obj').click();const objDownload=await objEvent;
-  expect(objDownload.suggestedFilename()).toBe('image-puzzle-obj.zip');
+  expect(objDownload.suggestedFilename()).toMatch(/^image-puzzle-.*tolerance-.*backing-.*color-.*-obj\.zip$/);
   const objFiles=unzipSync(await readFile((await objDownload.path())!));expect(Object.keys(objFiles)).toContain('image-puzzle-plate-1.mtl');
   await page.screenshot({path:'artifacts/image-puzzle-final.png',fullPage:true});
   await page.locator('#iw-close').click();await expect(page.locator('.image-workshop')).toHaveCount(0);
@@ -255,7 +277,7 @@ test('full-size picture overview spans plates while ZIP exports keep each spatia
   await page.screenshot({ path: 'artifacts/image-picture-overview.png', fullPage: true });
   await page.locator('#iw-plate').selectOption('0'); await expect(page.locator('#iw-viewer canvas')).toBeVisible();
   const event = page.waitForEvent('download'); await page.locator('#iw-download').click(); const download = await event;
-  expect(download.suggestedFilename()).toBe('image-puzzle-plates.zip');
+  expect(download.suggestedFilename()).toMatch(/^image-puzzle-.*tolerance-.*backing-.*color-.*-plates\.zip$/);
   const files = unzipSync(await readFile((await download.path())!)), plates = Object.keys(files).filter(name => name.endsWith('.3mf'));
   expect(plates.length).toBeGreaterThan(1); const ids: number[] = [];
   for (const plate of plates) {
@@ -266,4 +288,39 @@ test('full-size picture overview spans plates while ZIP exports keep each spatia
     }
   }
   expect(ids.sort()).toEqual([1, 2, 3, 4]);
+});
+
+
+test('dragging and scrolling the preview changes the saved crop',async({page})=>{
+  await upload(page);
+  await page.locator('#iw-zoom').fill('2');
+  const canvas=page.locator('#iw-crop-preview'),box=(await canvas.boundingBox())!;
+  const before=await canvas.evaluate((c:HTMLCanvasElement)=>c.toDataURL());
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await page.mouse.down();await page.mouse.move(box.x+box.width/2+35,box.y+box.height/2+15,{steps:4});await page.mouse.up();
+  const x=await page.locator('#iw-crop-x').inputValue();
+  expect(Number(x)).not.toBe(.5);
+  expect(await canvas.evaluate((c:HTMLCanvasElement)=>c.toDataURL())).not.toBe(before);
+  await page.mouse.wheel(0,-100);
+  const zoom=await page.locator('#iw-zoom').inputValue();expect(Number(zoom)).toBeGreaterThan(2);
+  await expect(page.locator('#iw-autosave')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(page.locator('#iw-crop-x')).toHaveValue(x);
+  await expect(page.locator('#iw-zoom')).toHaveValue(zoom);
+});
+
+
+test('select crop area applies the selected frame and persists it',async({page})=>{
+  await upload(page);
+  const canvas=page.locator('#iw-crop-preview'),box=(await canvas.boundingBox())!;
+  const before=await canvas.evaluate((c:HTMLCanvasElement)=>c.toDataURL());
+  await page.locator('#iw-select-crop').click();
+  await page.mouse.move(box.x+box.width*.25,box.y+box.height*.25);await page.mouse.down();
+  await page.mouse.move(box.x+box.width*.75,box.y+box.height*.75,{steps:4});
+  await expect(page.locator('.iw-crop-selection')).toBeVisible();await page.mouse.up();
+  expect(Number(await page.locator('#iw-zoom').inputValue())).toBeGreaterThan(1.9);
+  expect(await canvas.evaluate((c:HTMLCanvasElement)=>c.toDataURL())).not.toBe(before);
+  await expect(page.locator('#iw-autosave')).toHaveText('Saved on this device');
+  const zoom=await page.locator('#iw-zoom').inputValue();await page.reload();
+  await expect(page.locator('#iw-zoom')).toHaveValue(zoom);
 });

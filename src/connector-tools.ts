@@ -6,6 +6,7 @@ import { escapeXml } from './svg';
 const libraryKey='puzzle-foundry-custom-connectors-v1';
 function readLibrary():CustomConnector[]{try{return validateCustomProfiles(JSON.parse(localStorage.getItem(libraryKey)||'[]'));}catch{return [];}}
 function svgSample(profile:ConnectorProfile,depth:number) {
+  depth*=profile.depthScale||1;
   const f=flattenProfile(profile,.001),points=f.points.map(([x,y])=>[x*depth,-y*depth]);
   const half=Math.max(9,depth*2),height=Math.max(7,depth*1.4),head=f.points.filter(p=>p[1]>=.35);
   const width=(Math.max(...head.map(p=>p[0]))-Math.min(...head.map(p=>p[0])))*depth;
@@ -42,28 +43,43 @@ export function mountConnectorTools(host:HTMLElement,getSettings:()=>Settings,on
   function openEditor(id?:string) {
     const s=getSettings(),existing=s.customProfiles.find(p=>p.id===id)||library.find(p=>p.id===id);
     const baseId=existing?.baseId||(connectorProfiles.some(p=>p.id===id)?id!:connectorProfiles.some(p=>p.id===selected)?selected:'long-smooth');
-    let draft:CustomConnector=existing?{...existing}:{id:`custom-${crypto.randomUUID()}`,name:'My custom connector',baseId,...customDefaults};
+    let draft:CustomConnector=existing?structuredClone(existing):{id:`custom-${crypto.randomUUID()}`,name:'My custom connector',baseId,...customDefaults};
     const dialog=document.createElement('dialog');dialog.className='connector-editor';
-    const params=[['width','Head/body width',80,120],['offset','Base offset',-15,15],['neckWidth','Neck width',70,130],['neckHeight','Neck height',75,125],['neckRoundness','Neck roundness',65,135]] as const;
-    dialog.innerHTML=`<div class="dialog-header"><h2>${existing?'Edit':'Add'} custom connector</h2><button type="button" id="profile-editor-close" class="quiet" aria-label="Close connector editor">×</button></div><p>Start from a variant and adjust its shape. The preview updates without puzzle regeneration.</p><div class="profile-editor-grid"><div><label class="field"><span>Name</span><input id="custom-profile-name" maxlength="80"></label><label class="field"><span>Base variant</span><select id="custom-profile-base">${connectorProfiles.map(p=>`<option value="${p.id}">${escapeXml(p.name)}</option>`).join('')}</select></label>${params.map(([key,label,min,max])=>`<div class="field numeric-field"><label for="custom-${key}">${label} <small>%</small></label><div class="numeric-input"><input id="custom-${key}" data-custom="${key}" type="number" min="${min}" max="${max}" step="1"><button type="button" data-custom-reset="${key}" aria-label="Reset custom ${label}">↺</button></div><input type="range" data-custom-slider="${key}" min="${min}" max="${max}" step="1" aria-label="Custom ${label} slider"></div>`).join('')}</div><div><div id="custom-profile-preview"></div><p class="hint">Base offset is intentionally limited to ±15% of depth. Final puzzle generation checks necks, fit and neighboring edges.</p></div></div><p id="custom-profile-error" role="alert" class="hint"></p><div class="iw-actions"><button type="button" id="save-custom-profile" class="primary">Save & use connector</button>${existing?'<button type="button" id="delete-custom-profile" class="secondary">Delete custom connector</button>':''}</div>`;
+    const params=[['height','Overall height',50,200],['width','Head/body width',80,120],['offset','Base offset',-15,15],['neckWidth','Neck width',70,130],['neckHeight','Neck height',75,125],['neckRoundness','Neck roundness',65,135]] as const;
+    dialog.innerHTML=`<div class="dialog-header"><h2>${existing?'Edit':'Add'} custom connector</h2><button type="button" id="profile-editor-close" class="quiet" aria-label="Close connector editor">×</button></div><p>Start from a variant and adjust its shape. The preview updates without puzzle regeneration.</p><div class="profile-editor-grid"><div><label class="field"><span>Name</span><input id="custom-profile-name" maxlength="80"></label><label class="field"><span>Base variant</span><select id="custom-profile-base">${connectorProfiles.map(p=>`<option value="${p.id}">${escapeXml(p.name)}</option>`).join('')}</select></label>${params.map(([key,label,min,max])=>`<div class="field numeric-field"><label for="custom-${key}">${label} <small>%</small></label><div class="numeric-input"><input id="custom-${key}" data-custom="${key}" type="number" min="${min}" max="${max}" step="1"><button type="button" data-custom-reset="${key}" aria-label="Reset custom ${label}">↺</button></div><input type="range" data-custom-slider="${key}" min="${min}" max="${max}" step="1" aria-label="Custom ${label} slider"></div>`).join('')}</div><div><button type="button" id="toggle-freeform" class="secondary">Free-form edit points</button><div id="custom-profile-preview"></div><p class="hint">Base offset is intentionally limited to ±15% of depth. Final puzzle generation checks necks, fit and neighboring edges.</p></div></div><p id="custom-profile-error" role="alert" class="hint"></p><div class="iw-actions"><button type="button" id="save-custom-profile" class="primary">Save & use connector</button>${existing?'<button type="button" id="delete-custom-profile" class="secondary">Delete custom connector</button>':''}</div>`;
     document.body.append(dialog);
     const q=<T extends HTMLElement=HTMLElement>(id:string)=>dialog.querySelector<T>(`#${id}`)!;
     (q('custom-profile-name') as HTMLInputElement).value=draft.name;(q('custom-profile-base') as HTMLSelectElement).value=draft.baseId;
+    let freeMode=false;
     function draw(){
       try {
         const c=validateCustomProfiles([draft])[0],profile=getProfiles({...getSettings(),customProfiles:[c]}).at(-1)!;
         if(!isSimple(flattenProfile(profile,.001).points))throw new Error('These adjustments cross the connector outline. Reduce the offset or neck changes.');
-        q('custom-profile-preview').innerHTML=svgSample(profile,Number.isFinite(depth)?depth:4);q('custom-profile-error').textContent='';(q('save-custom-profile') as HTMLButtonElement).disabled=false;
+        if(!freeMode)q('custom-profile-preview').innerHTML=svgSample(profile,Number.isFinite(depth)?depth:4);
+        else {
+          const f=draft.freeform!, commands=[`M ${f.start[0]} ${-f.start[1]}`],handles:string[]=[],guides:string[]=[];let from=f.start;
+          f.segments.forEach((seg,i)=>{if(seg.kind==='cubic'){commands.push(`C ${seg.c1[0]} ${-seg.c1[1]} ${seg.c2[0]} ${-seg.c2[1]} ${seg.to[0]} ${-seg.to[1]}`);guides.push(`<path d="M ${from[0]} ${-from[1]} L ${seg.c1[0]} ${-seg.c1[1]} M ${seg.to[0]} ${-seg.to[1]} L ${seg.c2[0]} ${-seg.c2[1]}" fill="none" stroke="#b48d61" stroke-width=".018" stroke-dasharray=".08 .05"/>`);for(const k of ['c1','c2'] as const)handles.push(`<circle data-point="${i}:${k}" cx="${seg[k][0]}" cy="${-seg[k][1]}" r=".055" fill="#d38a35"/>`);}else commands.push(`L ${seg.to[0]} ${-seg.to[1]}`);if(i<f.segments.length-1)handles.push(`<circle data-point="${i}:to" cx="${seg.to[0]}" cy="${-seg.to[1]}" r=".065" fill="#2e7850"/>`);from=seg.to;});
+          q('custom-profile-preview').innerHTML=`<svg id="freeform-svg" class="single-connector" viewBox="-3 -3 6 3.5" role="img" aria-label="Drag connector control points" style="touch-action:none"><g transform="scale(1 ${draft.height||1})"><path d="${commands.join(' ')}" fill="none" stroke="#294d37" stroke-width=".035"/>${guides.join('')}${handles.join('')}</g></svg><p class="hint">Drag green anchors and orange curve handles. Endpoints remain on the seam. Switch back to adjust numeric controls; the current shape is preserved.</p>`;
+        }
+        q('custom-profile-error').textContent='';(q('save-custom-profile') as HTMLButtonElement).disabled=false;
       }catch(e){q('custom-profile-error').textContent=(e as Error).message;(q('save-custom-profile') as HTMLButtonElement).disabled=true;}
     }
-    function sync(){for(const [key] of params){(q(`custom-${key}`) as HTMLInputElement).value=String(Math.round(draft[key]*100));(dialog.querySelector(`[data-custom-slider="${key}"]`) as HTMLInputElement).value=String(draft[key]*100);}draw();}
+    function sync(){for(const [key] of params){const input=q(`custom-${key}`) as HTMLInputElement,slider=dialog.querySelector<HTMLInputElement>(`[data-custom-slider="${key}"]`)!,reset=dialog.querySelector<HTMLButtonElement>(`[data-custom-reset="${key}"]`)!;input.value=String(Math.round((draft[key] ?? 1)*100));slider.value=String((draft[key] ?? 1)*100);input.disabled=slider.disabled=reset.disabled=freeMode;}(q('custom-profile-base') as HTMLSelectElement).disabled=freeMode;draw();}
     dialog.addEventListener('input',e=>{const target=e.target as HTMLInputElement,key=target.dataset.custom||target.dataset.customSlider;
       if(key){(draft as unknown as Record<string,unknown>)[key]=target.valueAsNumber/100;const other=target.dataset.custom?dialog.querySelector(`[data-custom-slider="${key}"]`):q(`custom-${key}`);(other as HTMLInputElement).value=target.value;}
       else if(target.id==='custom-profile-name')draft.name=target.value;
-      else if(target.id==='custom-profile-base')draft.baseId=target.value;
+      else if(target.id==='custom-profile-base'){draft.baseId=target.value;delete draft.freeform;freeMode=false;q('toggle-freeform').textContent='Free-form edit points';}
       draw();
     });
     dialog.addEventListener('click',e=>{const key=(e.target as HTMLElement).dataset.customReset;if(key){(draft as unknown as Record<string,unknown>)[key]=customDefaults[key as keyof typeof customDefaults];sync();}});
+    q('toggle-freeform').onclick=()=>{
+      if(!freeMode){const profile=getProfiles({...getSettings(),customProfiles:[validateCustomProfiles([draft])[0]]}).at(-1)!;const h=profile.depthScale||1,unscale=([x,y]:[number,number]):[number,number]=>[x,y/h];draft={...draft,...customDefaults,freeform:{start:unscale(profile.start),segments:profile.segments.map(seg=>seg.kind==='line'?{kind:'line',to:unscale(seg.to)}:{kind:'cubic',c1:unscale(seg.c1),c2:unscale(seg.c2),to:unscale(seg.to)}),neck:profile.neck},height:h};}
+      freeMode=!freeMode;q('toggle-freeform').textContent=freeMode?'Return to numeric controls':'Free-form edit points';sync();
+    };
+    dialog.addEventListener('pointerdown',e=>{const el=(e.target as HTMLElement).closest<SVGElement>('[data-point]');if(!el||!draft.freeform)return;e.preventDefault();const [idx,key]=el.dataset.point!.split(':'),svg=dialog.querySelector<SVGSVGElement>('#freeform-svg')!,matrix=svg.getScreenCTM()?.inverse();if(!matrix)return;
+      const move=(event:PointerEvent)=>{const pt=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix),seg=draft.freeform!.segments[+idx] as unknown as Record<string,unknown>;seg[key]=[Math.max(-3,Math.min(3,pt.x)),Math.max(0,Math.min(3,-pt.y/(draft.height||1)))];draw();};
+      const stop=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',stop);};window.addEventListener('pointermove',move);window.addEventListener('pointerup',stop,{once:true});
+    });
     q('profile-editor-close').onclick=()=>dialog.close();
     q('save-custom-profile').onclick=()=>{
       try{draft=validateCustomProfiles([draft])[0];const next=validateCustomProfiles([...library.filter(c=>c.id!==draft.id),draft]);localStorage.setItem(libraryKey,JSON.stringify(next));library=next;

@@ -29,3 +29,12 @@ dialog.image-workshop.main-image-workflow { width:100vw; max-width:100vw; height
 .iw-header #iw-cancel-generation { font-size:12px; padding:8px 12px; }
 .ready-cut-library { padding:12px; margin-bottom:14px; border:1px solid var(--line); border-radius:6px; }
 .iw-layer-options{display:flex;flex-direction:column;gap:10px;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:12px 0}.iw-layer-options .iw-toggle{margin:0}.iw-layer-options #iw-layer-fields{display:flex;flex-direction:column;gap:12px}.iw-layer-options .numeric-input input{padding-right:38px}.iw-layer-options .iw-error{margin:0}
+
+.iw-crop-interactive canvas { cursor:grab; touch-action:none; }
+#iw-tolerance-test { margin-bottom:18px; font-size:12px; font-weight:600; color:var(--green); background:#e6efde; height:40px; }
+#iw-tolerance-test:hover { background:#dce9d0; }
+.iw-crop-interactive.dragging canvas { cursor:grabbing; }
+
+.iw-crop-interactive { position:relative; overflow:hidden; }
+.iw-crop-interactive.selecting canvas { cursor:crosshair; }
+.iw-crop-selection { position:absolute; border:2px solid white; box-shadow:0 0 0 9999px #0007, 0 0 0 2px #365d3e; pointer-events:none; z-index:2; }

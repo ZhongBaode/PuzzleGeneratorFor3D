@@ -53,3 +53,20 @@ test('random neck ranges and partial wave seams persist with real matching share
   await expect(page.locator('#status-text')).toHaveText('Geometry ready');expect(await page.locator('#drawing').innerHTML()).toBe(diagram);
   await page.locator('#seamCoverage').fill('0');await expect(page.locator('#status-text')).toHaveText('Geometry ready');await expect(page.locator('#curve-hint')).toContainText('0/36 pieces affected');
 });
+
+
+test('free-form handles can be dragged, saved and reopened',async({page})=>{
+  test.setTimeout(120000);await start(page);await page.locator('#add-custom-profile').click();
+  await page.locator('#custom-profile-name').fill('Sketch connector');await page.locator('#custom-height').fill('120');
+  await page.locator('#toggle-freeform').click();const handle=page.locator('#freeform-svg [data-point="3:to"]');
+  const before=await handle.getAttribute('cy'),box=(await handle.boundingBox())!;
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2,box.y+box.height/2-4);await page.mouse.up();
+  expect(await page.locator('#freeform-svg [data-point="3:to"]').getAttribute('cy')).not.toBe(before);
+  await page.locator('#save-custom-profile').click();await expect(page.locator('.connector-editor')).toHaveCount(0);
+  await page.locator('#edit-library-profile').click();await expect(page.locator('#custom-height')).toHaveValue('120');await page.locator('#toggle-freeform').click();
+  const persisted=await page.locator('#freeform-svg [data-point="3:to"]').getAttribute('cy');expect(persisted).not.toBe(before);
+  await expect(page.locator('#custom-height')).toBeDisabled();const next=(await page.locator('#freeform-svg [data-point="3:to"]').boundingBox())!;
+  await page.mouse.move(next.x+next.width/2,next.y+next.height/2);await page.mouse.down();await page.mouse.move(next.x+next.width/2,next.y+next.height/2-3);await page.mouse.up();
+  await page.locator('#profile-editor-close').click();await page.locator('#edit-library-profile').click();await page.locator('#toggle-freeform').click();
+  expect(await page.locator('#freeform-svg [data-point="3:to"]').getAttribute('cy')).toBe(persisted);
+});

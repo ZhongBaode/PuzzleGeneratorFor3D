@@ -1,12 +1,12 @@
 import { Delaunay } from 'd3-delaunay';
-import { layout, type PieceFamily, type Settings } from './settings';
+import { layout, usesHProfiles, type PieceFamily, type Settings } from './settings';
 import { seededRandom, type Point } from './geometry';
 import { mixKinds } from './mix-assignment';
 
 export const isFamilyLayout = (s: Settings) => !['rectangular','voronoi'].includes(s.geometry);
 export function familyLayout(s: Settings) {
   const { rows, columns } = layout(s), n = rows * columns;
-  const kinds: PieceFamily[] = s.geometry === 'mixed' ? mixKinds(s,rows,columns) : Array(n).fill(s.geometry);
+  const kinds: PieceFamily[] = s.geometry === 'mixed' ? mixKinds(s,rows,columns) : Array(n).fill(usesHProfiles(s.geometry) ? 'h2' : s.geometry);
   const polygons:Point[][]=[];
   for(let r=0;r<rows;r++)for(let c=0;c<columns;c++) {
     const x=s.width*c/columns,y=s.height*r/rows,xx=s.width*(c+1)/columns,yy=s.height*(r+1)/rows;

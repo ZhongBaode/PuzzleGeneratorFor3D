@@ -97,3 +97,58 @@ test('250-piece sketch beta preserves physical dimensions and closed printable v
   const metadata=JSON.parse(strFromU8(inner['Metadata/puzzle.json']));
   assert.ok(metadata.puzzle.connectors.length>0);
 });
+
+test('Keyed H uses unique shared profiles in a 6 by 11 puzzle and supports image export',()=>{
+  const settings = {...defaults, geometry:'keyedH' as const, width:90,height:165,
+    rows:11,columns:6,gridMode:'manual' as const,clearance:.15,knobRotation:25,seamCurvature:2};
+  const p = generateChecked(settings);
+  partition(p);
+  const seams = p.edges.filter(e=>e.cells.length===2);
+  assert.equal(seams.length,115);
+  assert.equal(new Set(seams.map(e=>e.keyIndex)).size,115);
+  assert.equal(p.maxCurve,0);
+  assert.equal(p.settings.clearance,.15);
+  assert.throws(()=>generate({...settings,width:89}),/15 mm/);
+  assert.throws(()=>generate({...settings,clearance:.31}),/0.30/);
+  const small = generate({...settings,width:30,height:30,rows:2,columns:2});
+  assert.deepEqual(small.edges.map(e=>e.keyIndex).filter(k=>k!==undefined), seams.slice(0,4).map(e=>e.keyIndex));
+  const model = buildModel({width:2,height:2,labels:new Uint8Array([0,1,2,3])},small,
+    ['#ffffff','#000000','#cc0000','#0000cc'],0,.4,'packed',256,{layerHeight:.2,backingLayers:12,colorLayers:3});
+  assert.equal(model.puzzle?.geometryVersion,9);
+  assert.match(exportModel(model).filename,/keyedH.*auto-depth/);
+});
+
+test('Smooth H has one rounded knob, straight flanks and distinct seams on a 6 × 11 print',async()=>{
+  const {smoothProfile,smoothCount} = await import('../src/smooth-h');
+  assert.equal(smoothCount,120);
+  for(let k=0;k<smoothCount;k++) {
+    const {points,depth}=smoothProfile(k);
+    assert.equal(points[0][1],0);
+    assert.equal(points.at(-1)![1],0);
+    const peak=points.findIndex(([,y])=>Math.abs(y-depth)<1e-6);
+    assert.ok(peak>0 && peak<points.length-1);
+    for(const [i,[x,y]] of points.entries()){
+      assert.ok(Math.abs(x)+y<=6.85);
+      if(i) assert.ok(i<=peak ? y>points[i-1][1] : y<points[i-1][1]);
+    }
+  }
+  const settings = {...defaults,geometry:'smoothH' as const,width:90,height:165,gridMode:'manual' as const,
+    rows:11,columns:6,clearance:.15,knobRotation:25,seamCurvature:2,randomTabs:true};
+  const puzzle=generateChecked(settings);
+  partition(puzzle);
+  const seams=puzzle.edges.filter(e=>e.cells.length===2);
+  assert.equal(new Set(seams.map(e=>e.keyIndex)).size,115);
+  for(const e of seams) {
+    assert.equal(e.knobCount,1);
+    assert.equal(e.curvature,0);
+    const axis=e.a[0]===e.b[0]?0:1;
+    assert.equal(e.points[1][axis],e.a[axis]);
+    assert.equal(e.points.at(-2)![axis],e.b[axis]);
+  }
+  const small=generate({...settings,width:30,height:30,rows:2,columns:2,clearance:.25});
+  assert.ok(small.warnings.some(w=>w.includes('0.20 mm')));
+  const model=buildModel({width:2,height:2,labels:new Uint8Array([0,1,2,3])},small,
+    ['#ffffff','#000000','#cc0000','#0000cc'],0,.4,'packed',256,{layerHeight:.2,backingLayers:12,colorLayers:3});
+  assert.equal(model.puzzle?.geometryVersion,10);
+  assert.match(exportModel(model).filename,/smoothH.*auto-depth/);
+});

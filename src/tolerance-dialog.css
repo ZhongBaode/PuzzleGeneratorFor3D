@@ -1,0 +1,14 @@
+.tolerance-dialog { max-width:760px; }
+.test-grid { display:grid; grid-template-columns:1fr 1fr; gap:24px; align-items:center; }
+.test-grid .field { margin-bottom:14px; }
+.test-grid .field input[type=number] { padding:0 6px; }
+.test-grid figure { margin:0; text-align:center; }
+.test-grid figcaption, #test-print { color:#62705e; font-size:11px; }
+#test-plate { display:block; width:100%; border:1px solid #b8c5b4; border-radius:8px; background-color:#eef2e8; background-image:linear-gradient(#e0e6d9 1px,transparent 1px),linear-gradient(90deg,#e0e6d9 1px,transparent 1px); background-size:6.25% 6.25%; }
+#test-message { font-weight:600; margin-top:12px; }
+.test-error { color:#9a3923; }
+#test-download { width:100%; }
+@media(max-width:640px) {
+  .test-grid { grid-template-columns:1fr; gap:4px; }
+  .test-grid figure { width:min(100%,240px); margin:auto; }
+}

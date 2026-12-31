@@ -1,10 +1,10 @@
-import type { Point } from './geometry';
+import { isSimple, type Point } from './geometry';
 import type { Settings } from './settings';
 export type KnobFamily='long'|'round'|'comma';
 export type Segment={kind:'line';to:Point}|{kind:'cubic';c1:Point;c2:Point;to:Point};
-export interface ConnectorProfile {id:string;family:KnobFamily;name:string;start:Point;segments:Segment[];neck:number}
-export interface CustomConnector {id:string;name:string;baseId:string;width:number;offset:number;neckWidth:number;neckHeight:number;neckRoundness:number}
-export const customDefaults={width:1,offset:0,neckWidth:1,neckHeight:1,neckRoundness:1};
+export interface ConnectorProfile {id:string;family:KnobFamily;name:string;start:Point;segments:Segment[];neck:number;depthScale?:number}
+export interface CustomConnector {id:string;name:string;baseId:string;width:number;offset:number;neckWidth:number;neckHeight:number;neckRoundness:number;height?:number;freeform?:{start:Point;segments:Segment[];neck:number;depthScale?:number}}
+export const customDefaults={width:1,offset:0,neckWidth:1,neckHeight:1,neckRoundness:1,height:1};
 const C=(c1:Point,c2:Point,to:Point):Segment=>({kind:'cubic',c1,c2,to});
 const L=(to:Point):Segment=>({kind:'line',to});
 function base(family:Exclude<KnobFamily,'comma'>):ConnectorProfile {
@@ -55,7 +55,7 @@ export function deformProfile(profile:ConnectorProfile,params:typeof customDefau
   const depth=Math.max(...profile.segments.flatMap(s=>s.kind==='line'?[s.to[1]]:[s.c1[1],s.c2[1],s.to[1]]));
   const point=([x,y]:Point):Point=>{
     const neck=Math.exp(-Math.pow(y/(depth*.32),2))*Math.max(0,1-Math.pow(Math.abs(x)/(depth*1.15),4));
-    return [(x*(1+(params.neckWidth-1)*neck)+params.offset*depth*neck)*params.width,Math.max(0,y*(1+(params.neckHeight-1)*neck))];
+    return [(x*(1+(params.neckWidth-1)*neck)+params.offset*depth*neck)*params.width,Math.max(0,y*(1+(params.neckHeight-1)*neck)*params.height)];
   };
   let start=profile.start;
   const segments=profile.segments.map((s,i):Segment=>{
@@ -68,7 +68,15 @@ export function deformProfile(profile:ConnectorProfile,params:typeof customDefau
   return {...profile,start:point(profile.start),segments,neck:profile.neck*params.width*Math.min(1,params.neckWidth)*.98};
 }
 export function getProfiles(s:Pick<Settings,'customProfiles'>):ConnectorProfile[] {
-  return [...connectorProfiles,...(s.customProfiles||[]).map(c=>({...deformProfile(connectorProfiles.find(p=>p.id===c.baseId)!,c),id:c.id,name:c.name}))];
+  return [...connectorProfiles,...(s.customProfiles||[]).map(c=>{
+    const p={...deformProfile(c.freeform ? {...connectorProfiles.find(p=>p.id===c.baseId)!,...c.freeform} : connectorProfiles.find(p=>p.id===c.baseId)!,{...customDefaults,...c}),id:c.id,name:c.name,depthScale:c.height||1};
+    if(c.freeform){
+      const shape=flattenProfile(p,.001), pts=shape.points;let width=Infinity;
+      for(let y=.05;y<=.35;y+=.025){const intersections:number[]=[];for(let i=1;i<pts.length;i++){const a=pts[i-1],b=pts[i];if((a[1]<=y&&b[1]>y)||(b[1]<=y&&a[1]>y))intersections.push(a[0]+(b[0]-a[0])*(y-a[1])/(b[1]-a[1]));}intersections.sort((a,b)=>a-b);if(intersections.length!==2){width=0;break;}width=Math.min(width,intersections[1]-intersections[0]);}
+      p.neck=Math.min(p.neck,width*shape.depth*.9);
+    }
+    return p;
+  })];
 }
 export function validateCustomProfiles(value:unknown):CustomConnector[] {
   if(!Array.isArray(value)||value.length>50)throw new Error('Use at most 50 custom connectors.');
@@ -76,9 +84,16 @@ export function validateCustomProfiles(value:unknown):CustomConnector[] {
   return value.map(c=>{
     if(!c||typeof c.id!=='string'||!/^custom-[a-z0-9-]{1,80}$/i.test(c.id)||ids.has(c.id)||typeof c.name!=='string'||!c.name.trim()||c.name.length>80||/[\x00-\x1f]/.test(c.name)||!connectorProfiles.some(p=>p.id===c.baseId))throw new Error('Invalid custom connector name, ID or base profile.');
     ids.add(c.id);
-    for(const [key,min,max] of [['width',.8,1.2],['offset',-.15,.15],['neckWidth',.7,1.3],['neckHeight',.75,1.25],['neckRoundness',.65,1.35]] as const)
+    c={height:1,...c};
+    for(const [key,min,max] of [['height',.5,2],['width',.8,1.2],['offset',-.15,.15],['neckWidth',.7,1.3],['neckHeight',.75,1.25],['neckRoundness',.65,1.35]] as const)
       if(typeof c[key]!=='number'||!Number.isFinite(c[key])||c[key]<min||c[key]>max)throw new Error(`Custom connector ${key} must be between ${min} and ${max}.`);
-    return {id:c.id,name:c.name.trim(),baseId:c.baseId,width:c.width,offset:c.offset,neckWidth:c.neckWidth,neckHeight:c.neckHeight,neckRoundness:c.neckRoundness};
+    if(c.freeform){
+      const f=c.freeform,point=(p:unknown)=>Array.isArray(p)&&p.length===2&&p.every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=4)&&p[1]>=0;
+      if(!point(f.start)||!Array.isArray(f.segments)||f.segments.length<2||f.segments.length>30||typeof f.neck!=='number'||f.neck<=0||f.neck>2||f.segments.some((s:Segment)=>!s||!point(s.to)||(s.kind!=='line'&&s.kind!=='cubic')||(s.kind==='cubic'&&(!point(s.c1)||!point(s.c2))))||Math.abs(f.start[1])>1e-8||Math.abs(f.segments.at(-1).to[1])>1e-8)throw new Error('Invalid free-form connector points.');
+      const candidate={...connectorProfiles.find(p=>p.id===c.baseId)!,...f};
+      const outline=flattenProfile(candidate,.001);if(!(outline.depth>1e-4)||!isSimple(outline.points))throw new Error('Free-form connector must have positive height and a non-crossing outline.');
+    }
+    return {id:c.id,name:c.name.trim(),baseId:c.baseId,width:c.width,height:c.height,offset:c.offset,neckWidth:c.neckWidth,neckHeight:c.neckHeight,neckRoundness:c.neckRoundness,...(c.freeform?{freeform:c.freeform}:{})};
   });
 }
 export function flattenProfile(p:ConnectorProfile,tolerance:number) {
@@ -95,5 +110,5 @@ export function flattenProfile(p:ConnectorProfile,tolerance:number) {
   // Normalize to actual unit depth, rather than each variant's control-box height.
   const depth=Math.max(...points.map(p=>p[1]));
   const unit=([x,y]:Point):Point=>[x/depth,y/depth];
-  return {points:points.map(unit),flats:flats.map(([a,b]):[Point,Point]=>[unit(a),unit(b)]),hull:hull.map(unit),neck:p.neck/depth};
+  return {depth,points:points.map(unit),flats:flats.map(([a,b]):[Point,Point]=>[unit(a),unit(b)]),hull:hull.map(unit),neck:p.neck/depth};
 }

@@ -1,9 +1,11 @@
 import { Delaunay } from 'd3-delaunay';
 import ClipperLib from 'clipper-lib';
-import { layout, validateSettings, type Settings, type PieceFamily } from './settings';
+import { layout, usesHProfiles, validateSettings, type Settings, type PieceFamily } from './settings';
 import { familyLayout, isFamilyLayout, varyBase } from './piece-layout';
 import { checkWrongFits, type Progress } from './fit-check';
 import { connectorSigns } from './connector-topology';
+import { smoothProfile, smoothCount } from './smooth-h';
+import { keyedProfile, keySequence, keyCount } from './keyed-h';
 import { placeConnector, type ConnectorInstance } from './place-connector';
 
 export type Point = [number, number];
@@ -16,6 +18,7 @@ export interface Edge {
   id: string; a: Point; b: Point; cells: number[]; points: Point[];
   requestedSize: number; size: number; curvature: number;
   knobCount?: number; profile?: Settings['tabStyle'];
+  keyIndex?: number;
   connectors?: ConnectorInstance[]; flatSegments?: [Point,Point][];
   outgoingCell?:number;
   curveKind?:'arc'|'wave';curveCycles?:number;
@@ -217,27 +220,65 @@ function tabPoints(e: Edge, size: number, style: Settings['tabStyle'], sign: num
   }), e.b];
 }
 
-// Move a connector along its shared segment while keeping its complete outline
-// inside the neighboring reserved triangles and away from both segment ends.
+// Sample a normal distribution truncated to the chosen maximum on either side.
+// Rejection rather than clamping avoids an artificial pile-up at the limits.
+function boundedNormal(random: () => number, mean: number, spread: number): number {
+  let sample:number;
+  do {
+    sample=mean/100+Math.sqrt(-2*Math.log(1-random()))*Math.cos(2*Math.PI*random())*spread/100;
+  } while (Math.abs(sample)>1);
+  return sample;
+}
+
+export function geometryVersion(pattern: Pattern): number {
+  const s=pattern.settings;
+  if (s.geometry === 'smoothH') return 10;
+  if (s.geometry === 'keyedH') return 9;
+  return s.knobOffsetX || s.knobOffsetY || s.knobOffsetCenter || s.knobRotation ? 8 : pattern.familyCounts || s.variationBeta ? 7 : 4;
+}
+
+// Transform the whole connector, preserving its profile and matching socket.
+// Its shoulders reconnect to the fixed segment endpoints; transformations stay
+// inside the neighboring reserved triangles and retain an end buffer.
 function varyConnectorPosition(edge: Edge, points: Point[], centers: Point[], s: Settings, attempt: number, index: number) {
   const length=distance(edge.a,edge.b), u:Point=[(edge.b[0]-edge.a[0])/length,(edge.b[1]-edge.a[1])/length];
-  const random=seededRandom(`${s.seed}:position:${attempt}:${edge.id}:${index}`);
-  const requested=(2*random()-1)*s.knobOffsetX*u[0]+(2*random()-1)*s.knobOffsetY*u[1];
-  if (!requested || points.length<3) return {points, delta:0};
+  // Positive center movement points toward the first neighboring cell.
+  const side=Math.sign(cross(edge.a,edge.b,centers[edge.cells[0]]))||1, n:Point=[-u[1]*side,u[0]*side];
+  const xRandom=seededRandom(`${s.seed}:position-x:${attempt}:${edge.id}:${index}`);
+  const yRandom=seededRandom(`${s.seed}:position-y:${attempt}:${edge.id}:${index}`);
+  const alongRequest=boundedNormal(xRandom,s.knobXMean,s.knobXSpread)*s.knobOffsetX*u[0]+boundedNormal(yRandom,s.knobYMean,s.knobYSpread)*s.knobOffsetY*u[1];
+  const centerRandom=seededRandom(`${s.seed}:center-position:${attempt}:${edge.id}:${index}`);
+  const normalRequest=boundedNormal(centerRandom,s.knobCenterMean,s.knobCenterSpread)*s.knobOffsetCenter;
+  const rotationRandom=seededRandom(`${s.seed}:rotation:${attempt}:${edge.id}:${index}`);
+  const rotationRequest=boundedNormal(rotationRandom,s.knobRotationMean,s.knobRotationSpread)*s.knobRotation*Math.PI/180;
+  const pivot:Point=points.length>=3?[(points[1][0]+points[points.length-2][0])/2,(points[1][1]+points[points.length-2][1])/2]:edge.a;
+  const transform=(p:Point,along:number,normal:number,angle:number):Point=>{
+    const x=p[0]-pivot[0],y=p[1]-pivot[1],c=Math.cos(angle),sin=Math.sin(angle);
+    return [pivot[0]+x*c-y*sin+u[0]*along+n[0]*normal,pivot[1]+x*sin+y*c+u[1]*along+n[1]*normal];
+  };
   const buffer=Math.max(.5,s.clearance/2+.25,length*.05);
-  const inside=(delta:number)=>points.slice(1,-1).every(p=>{
-    const q:Point=[p[0]+u[0]*delta,p[1]+u[1]*delta];
-    const along=(q[0]-edge.a[0])*u[0]+(q[1]-edge.a[1])*u[1];
-    return along>=buffer && along<=length-buffer && edge.cells.some(id=>{
+  const inside=(along:number,normal:number,angle=0)=>points.slice(1,-1).every(p=>{
+    const q=transform(p,along,normal,angle);
+    const projection=(q[0]-edge.a[0])*u[0]+(q[1]-edge.a[1])*u[1];
+    return projection>=buffer && projection<=length-buffer && edge.cells.some(id=>{
       const tri=[edge.a,edge.b,centers[id]],orientation=Math.sign(cross(edge.a,edge.b,centers[id]));
       return tri.every((a,i)=>cross(a,tri[(i+1)%3],q)*orientation>=-1e-8);
     });
   });
-  if (!inside(0)) return {points,delta:0};
-  let lo=0,hi=1;
-  for(let i=0;i<30;i++){const mid=(lo+hi)/2;if(inside(requested*mid))lo=mid;else hi=mid;}
-  const delta=requested*lo;
-  return {points:points.map((p,i):Point=>i===0||i===points.length-1?p:[snap(p[0]+u[0]*delta),snap(p[1]+u[1]*delta)]),delta};
+  let along=0,normal=0,angle=0;
+  if (points.length>=3 && (alongRequest || normalRequest || rotationRequest) && inside(0,0)) {
+    const limit=(request:number,fits:(value:number)=>boolean)=>{
+      if (!request || fits(request)) return request;
+      let lo=0,hi=1;
+      for(let i=0;i<30;i++){const mid=(lo+hi)/2;if(fits(request*mid))lo=mid;else hi=mid;}
+      return request*lo;
+    };
+    along=limit(alongRequest,value=>inside(value,0));
+    normal=limit(normalRequest,value=>inside(along,value));
+    angle=limit(rotationRequest,value=>inside(along,normal,value));
+  }
+  const transformPoint=(p:Point):Point=>transform(p,along,normal,angle).map(snap) as Point;
+  return {points:points.map((p,i):Point=>i===0||i===points.length-1?p:transformPoint(p)),delta:along,rotationDegrees:angle*180/Math.PI,transformPoint};
 }
 
 function curveSeam(edge: Edge, centers: Point[], amplitude: number, sign: number, kind:'arc'|'wave'='arc',cycles=1) {
@@ -361,6 +402,10 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
   const centers = polygons.map(mean), registry = registryFor(polygons);
   const edges = [...registry.values()], warnings: string[] = [];
   const signs=connectorSigns(edges,centers,kinds,s,result.columns);
+  const smooth = s.geometry === 'smoothH';
+  const profileCount = smooth ? smoothCount : keyCount;
+  const nextKey = usesHProfiles(s.geometry) ? keySequence(seededRandom(s.seed + ':keys'), profileCount) : undefined;
+  const keyScale = Math.min(2, s.width/result.columns/15, s.height/result.rows/15);
   const capacities = edges.filter(e => e.cells.length === 2).map(e => {
     if(!advanced)return safeSize(e,centers,s.tabStyle)*(s.variationBeta?.8:1);
     const count=e.cells.some(id=>kinds?.[id]==='h4')?2:1;
@@ -381,6 +426,24 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
       continue;
     }
     if (s.tabStyle === 'none' && !advanced) continue;
+    if (nextKey) {
+      e.keyIndex = nextKey();
+      const { points, depth } = (smooth ? smoothProfile : keyedProfile)(e.keyIndex, keyScale);
+      const sign = signs.get(e.id)!;
+      // Keep the local frame right-handed on all four sides. Mirroring
+      // would swap the left and right sides of an asymmetric knob.
+      const ux = Math.sign(e.b[0]-e.a[0]), uy = Math.sign(e.b[1]-e.a[1]);
+      const mx = (e.a[0]+e.b[0])/2, my = (e.a[1]+e.b[1])/2;
+      if (sign < 0) points.reverse();
+      e.points = [e.a, ...points.map(([x,y]):Point => [
+        snap(mx+sign*(ux*x-uy*y)), snap(my+sign*(uy*x+ux*y))
+      ]), e.b];
+      e.size = e.requestedSize = depth;
+      e.profile = 'jigsaw';
+      e.knobCount = 1;
+      e.outgoingCell = e.cells.find(id => cross(e.a,e.b,centers[id])*sign < 0);
+      continue;
+    }
     const random = seededRandom(`${s.seed}:tab:${e.id}`);
     e.requestedSize = s.randomTabs ? s.tabMin + random() * (s.tabMax - s.tabMin) : s.tabSize;
     if(s.variationBeta) {
@@ -390,8 +453,8 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
         const segment:Edge={...e,a:e.a.map((v,i)=>v+(e.b[i]-v)*k/count) as Point,b:e.a.map((v,i)=>v+(e.b[i]-v)*(k+1)/count) as Point};
         const placed=placeConnector(segment,centers,s,context.attempt||0,k,signs.get(e.id)!,e.requestedSize);
         if(!placed){tabIssues.push(new GeometryIssue('No enabled connector profile fits safely on this edge. Enable short/round connectors, reduce clearance or minimum depth, or use fewer/larger pieces.',e.cells,'clearance'));continue;}
-        const shifted=varyConnectorPosition(segment,placed.points,centers,s,context.attempt||0,k), len=distance(segment.a,segment.b), ux=(segment.b[0]-segment.a[0])/len, uy=(segment.b[1]-segment.a[1])/len;
-        parts.push(...shifted.points.slice(1).map(p=>p.map(snap) as Point));flats.push(...placed.flats.map(([a,b]):[Point,Point]=>[[snap(a[0]+ux*shifted.delta),snap(a[1]+uy*shifted.delta)],[snap(b[0]+ux*shifted.delta),snap(b[1]+uy*shifted.delta)]]));placed.instance.position+=shifted.delta/len;instances.push(placed.instance);
+        const shifted=varyConnectorPosition(segment,placed.points,centers,s,context.attempt||0,k), len=distance(segment.a,segment.b);
+        parts.push(...shifted.points.slice(1).map(p=>p.map(snap) as Point));flats.push(...placed.flats.map(([a,b]):[Point,Point]=>[shifted.transformPoint(a),shifted.transformPoint(b)]));const instance:ConnectorInstance=placed.instance;instance.position+=shifted.delta/len;if(s.knobRotation)instance.rotationDegrees=shifted.rotationDegrees;instances.push(instance);
       }
       e.points=parts;e.connectors=instances;e.flatSegments=flats;e.profile='jigsaw';e.knobCount=instances.length;
       e.outgoingCell=e.cells.find(id=>cross(e.a,e.b,centers[id])*signs.get(e.id)!<0);
@@ -432,7 +495,7 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
   }
   if (tabIssues.length) throw new GeometryIssue(tabIssues[0].message, [...new Set(tabIssues.flatMap(issue => issue.affected))], tabIssues[0].parameter);
   const selectedCurved=new Set<number>();
-  if(s.curvatureEnabled&&s.seamSubset&&s.seamCoverage>0&&polygons.length>1){
+  if(!nextKey&&s.curvatureEnabled&&s.seamSubset&&s.seamCoverage>0&&polygons.length>1){
     const r=seededRandom(`${s.seed}:curved-pieces`),ids=polygons.map((_,i)=>i);
     for(let i=ids.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[ids[i],ids[j]]=[ids[j],ids[i]];}
     selectedCurved.add(ids[0]);
@@ -441,7 +504,7 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
     const target=Math.max(2,Math.round(polygons.length*s.seamCoverage/100));
     for(const id of ids){if(selectedCurved.size>=target)break;selectedCurved.add(id);}
   }
-  if(s.curvatureEnabled && (s.seamSubset?s.seamMax>0:s.seamCurvature>0)) {
+  if(!nextKey && s.curvatureEnabled && (s.seamSubset?s.seamMax>0:s.seamCurvature>0)) {
     let limited=0;
     for(const edge of edges.filter(e=>e.cells.length===2)) {
       if(s.seamSubset&&!edge.cells.every(id=>selectedCurved.has(id)))continue;
@@ -511,6 +574,10 @@ function generatePattern(input: Settings, context: { cells?: Point[][]; attempt?
   context.progress?.('Verifying complete partition',1,1);
   if (s.geometry === 'rectangular' && pieces.length !== s.count) warnings.push(`Requested ${s.count}; this ${result.rows} × ${result.columns} grid contains ${pieces.length} pieces.`);
   const sizes = edges.filter(e => e.size > 0).map(e => e.size);
+  if (smooth && s.clearance > .2)
+    warnings.push('Smooth H can admit more incorrect matches above 0.20 mm. Test your printer before making a full puzzle.');
+  if (nextKey && sizes.length > profileCount)
+    warnings.push(`This puzzle has ${sizes.length} seams. All ${profileCount} profiles are used before repeating. Repeated profiles can fit the wrong socket.`);
   const curves=edges.filter(e=>e.cells.length===2).map(e=>e.curvature);
   const curved=edges.filter(e=>e.curvature>0),affected=[...new Set(curved.flatMap(e=>e.cells))];
   const curvatureSummary={selected:[...selectedCurved],affected,curvedEdges:curved.length,arcs:curved.filter(e=>e.curveKind==='arc').length,waves:curved.filter(e=>e.curveKind==='wave').length};

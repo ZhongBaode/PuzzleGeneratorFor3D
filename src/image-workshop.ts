@@ -100,7 +100,8 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     ctx.drawImage(image, p.x, p.y, p.width, p.height);
     return canvas;
   }
-  function drawCrop() { if (image) { const c = cropped(aspect === '16:9' ? 640 : 360, aspect === '16:9' ? 360 : 640); c.id = 'iw-crop-preview'; c.className = 'iw-image iw-smooth'; $('image-host').replaceChildren(c); } }
+  function cropHostSelection() { return $('image-host')?.querySelector<HTMLElement>('.iw-crop-selection'); }
+  function drawCrop() { if (image) { const c = cropped(aspect === '16:9' ? 640 : 360, aspect === '16:9' ? 360 : 640); c.id = 'iw-crop-preview'; c.className = 'iw-image iw-smooth'; $('image-host').replaceChildren(c,...(cropHostSelection() ? [cropHostSelection()!] : [])); } }
   function drawRaster(host = 'flat-host') {
     if (!raster) return;
     if ('kind' in raster) {
@@ -140,8 +141,15 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
     persist(true);
   }
   function renderImage() {
-    controls.insertAdjacentHTML('beforeend', `<h3>Choose an image & compose</h3><p class="hint">PNG, JPEG, WebP, BMP or SVG · up to 20 MB. Nothing leaves your device.</p><input id="iw-file" aria-label="Input image" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/svg+xml,.svg"><p id="iw-file-name" class="hint"></p>${select('aspect', 'Model orientation', [['16:9', '16:9 · Landscape'], ['9:16', '9:16 · Portrait']], aspect)}${select('size', 'Model size · long edge', [['256', '256 mm'], ['224', '224 mm'], ['192', '192 mm'], ['160', '160 mm'], ['128', '128 mm'], ['custom', 'Custom long edge']], size)}<div id="iw-custom" ${size === 'custom' ? '' : 'hidden'}>${input('width', 'Long edge (mm)', edge, 32, 256, .1)}<p class="iw-warning">Custom scaling may lose fine image details. A model near the bed edge leaves less room for a brim or printer exclusion zones.</p></div><p id="iw-dimensions" class="hint"></p>${select('processing', 'Image processing', [['raster', 'Raster · adjustable detail'], ...(svg && !svg.vectorError ? [['vector', 'SVG · direct vector shapes'] as [string, string]] : [])], vectorMode ? 'vector' : 'raster')}<p id="iw-vector-info" class="hint"></p><div id="iw-detail-controls">${select('detail', 'Image resolution', [['standard', 'Standard · nozzle-aware'], ['high', 'High · 2× per side'], ['ultra', 'Ultra · 4× per side']], detail)}<p class="hint">More pixels reduce stair steps; they cannot restore missing source detail. Fine regions may be narrower than the nozzle. Higher levels take longer.</p></div><span>Nozzle diameter</span><div class="iw-nozzles">${[.4, .2].map(n => `<button type="button" id="iw-nozzle-${n * 10}" aria-pressed="${nozzle === n}">${n.toFixed(1)} mm${n === .4 ? ' · default' : ''}</button>`).join('')}</div><p id="iw-layer-info" class="hint"></p>${['zoom', 'crop-x', 'crop-y'].map((id, i) => field(id, ['Image scale · 100% covers the model', 'Horizontal position', 'Vertical position'][i], `<input id="iw-${id}" type="range" min="${i ? 0 : .1}" max="${i ? 1 : 3}" step="0.01" value="${i ? i === 1 ? cropX : cropY : zoom}">`)).join('')}<output id="iw-scale-info" class="hint"></output><div class="iw-actions"><button id="iw-fit-image" class="secondary" type="button">Fit whole image</button><button id="iw-cover-image" class="secondary" type="button">Fill frame</button></div>${select('fill', 'Blank space & transparency', [['auto', 'Auto · suggest from image border'], ...colors.map((c, i) => [String(i), `AMS ${i + 1} · ${c}`] as [string, string])], autoFill ? 'auto' : String(fillSlot))}<p id="iw-fill-info" class="hint"></p>`);
-    preview.innerHTML = '<h3 id="iw-crop-title">Composition preview</h3><div id="iw-image-host"><p class="hint">Choose an image to begin.</p></div><p class="hint">Scale down to add a border, or fit the whole image. Blank space uses the selected AMS color. The composition shown here becomes the model.</p>';
+    const testButton = document.createElement('button');
+    testButton.id = 'iw-tolerance-test';
+    testButton.type = 'button';
+    testButton.className = 'secondary full';
+    testButton.textContent = 'Download a tolerance test · A1';
+    testButton.onclick = async () => (await import('./tolerance-dialog')).openToleranceTest(nozzle);
+    controls.append(testButton);
+    controls.insertAdjacentHTML('beforeend', `<h3>Choose an image & compose</h3><p class="hint">PNG, JPEG, WebP, BMP or SVG · up to 20 MB. Nothing leaves your device.</p><input id="iw-file" aria-label="Input image" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/svg+xml,.svg"><p id="iw-file-name" class="hint"></p>${select('aspect', 'Model orientation', [['16:9', '16:9 · Landscape'], ['9:16', '9:16 · Portrait']], aspect)}${select('size', 'Model size · long edge', [['256', '256 mm'], ['224', '224 mm'], ['192', '192 mm'], ['160', '160 mm'], ['128', '128 mm'], ['custom', 'Custom long edge']], size)}<div id="iw-custom" ${size === 'custom' ? '' : 'hidden'}>${input('width', 'Long edge (mm)', edge, 32, 256, .1)}<p class="iw-warning">Custom scaling may lose fine image details. A model near the bed edge leaves less room for a brim or printer exclusion zones.</p></div><p id="iw-dimensions" class="hint"></p>${select('processing', 'Image processing', [['raster', 'Raster · adjustable detail'], ...(svg && !svg.vectorError ? [['vector', 'SVG · direct vector shapes'] as [string, string]] : [])], vectorMode ? 'vector' : 'raster')}<p id="iw-vector-info" class="hint"></p><div id="iw-detail-controls">${select('detail', 'Image resolution', [['standard', 'Standard · nozzle-aware'], ['high', 'High · 2× per side'], ['ultra', 'Ultra · 4× per side']], detail)}<p class="hint">More pixels reduce stair steps; they cannot restore missing source detail. Fine regions may be narrower than the nozzle. Higher levels take longer.</p></div><span>Nozzle diameter</span><div class="iw-nozzles">${[.4, .2].map(n => `<button type="button" id="iw-nozzle-${n * 10}" aria-pressed="${nozzle === n}">${n.toFixed(1)} mm${n === .4 ? ' · default' : ''}</button>`).join('')}</div><p id="iw-layer-info" class="hint"></p>${['zoom', 'crop-x', 'crop-y'].map((id, i) => field(id, ['Image scale · 100% covers the model', 'Horizontal position', 'Vertical position'][i], `<input id="iw-${id}" type="range" min="${i ? 0 : .1}" max="${i ? 1 : 8}" step="0.01" value="${i ? i === 1 ? cropX : cropY : zoom}">`)).join('')}<output id="iw-scale-info" class="hint"></output><div class="iw-actions"><button id="iw-select-crop" class="secondary" type="button" aria-pressed="false">Select crop area</button><button id="iw-fit-image" class="secondary" type="button">Fit whole image</button><button id="iw-cover-image" class="secondary" type="button">Fill frame</button></div>${select('fill', 'Blank space & transparency', [['auto', 'Auto · suggest from image border'], ...colors.map((c, i) => [String(i), `AMS ${i + 1} · ${c}`] as [string, string])], autoFill ? 'auto' : String(fillSlot))}<p id="iw-fill-info" class="hint"></p>`);
+    preview.innerHTML = '<h3 id="iw-crop-title">Composition preview</h3><div id="iw-image-host"><p class="hint">Choose an image to begin.</p></div><p class="hint">Choose Select crop area and drag a rectangle, or drag the image to reposition it. Use the mouse wheel or scale slider to zoom. The preview frame is the final crop. Scale down to add a border. Blank space uses the selected AMS color.</p>';
     actions(false, 'Continue to colors', 'to-colors'); $('file-name').textContent = sourceName;
     const updateInfo = () => {
       ({ width, height } = modelSize(edge, aspect));
@@ -158,6 +166,61 @@ export function openImageWorkshop(current: Settings, mountEditor: MountPuzzleEdi
       $('to-colors').toggleAttribute('disabled', !image || !validLayers);
       drawCrop();
     };
+    // The host stays mounted while the canvas is redrawn, so pointer capture
+    // continues throughout a drag. Use the same placement as raster and SVG export.
+    const cropHost=$('image-host');
+    cropHost.classList.add('iw-crop-interactive');
+    let drag: {id:number; x:number; y:number; cropX:number; cropY:number; selecting:boolean} | undefined;
+    let selecting=false, selection:{x:number;y:number;width:number;height:number}|undefined;
+    const selectionBox=document.createElement('div'); selectionBox.className='iw-crop-selection';selectionBox.hidden=true;cropHost.append(selectionBox);
+    listen('select-crop','click',()=>{selecting=!selecting;$('select-crop').setAttribute('aria-pressed',String(selecting));cropHost.classList.toggle('selecting',selecting);});
+    cropHost.addEventListener('pointerdown', (event:PointerEvent) => {
+      if (!image || event.button!==0 || busy) return;
+      drag={id:event.pointerId,x:event.clientX,y:event.clientY,cropX,cropY,selecting};
+      cropHost.setPointerCapture(event.pointerId); cropHost.classList.add('dragging');
+    });
+    cropHost.addEventListener('pointermove', (event:PointerEvent) => {
+      if (!drag || drag.id!==event.pointerId || !image) return;
+      const rect=cropHost.querySelector('canvas')!.getBoundingClientRect();
+      if(drag.selecting) {
+        const x1=Math.max(0,Math.min(rect.width,drag.x-rect.left)),y1=Math.max(0,Math.min(rect.height,drag.y-rect.top));
+        const x2=Math.max(0,Math.min(rect.width,event.clientX-rect.left)),y2=Math.max(0,Math.min(rect.height,event.clientY-rect.top));
+        const w=Math.min(Math.abs(x2-x1),Math.abs(y2-y1)*rect.width/rect.height),h=w*rect.height/rect.width;
+        selection={x:x2>=x1?x1:x1-w,y:y2>=y1?y1:y1-h,width:w,height:h};
+        const hostRect=cropHost.getBoundingClientRect();selectionBox.hidden=false;
+        Object.assign(selectionBox.style,{left:`${rect.left-hostRect.left+selection.x}px`,top:`${rect.top-hostRect.top+selection.y}px`,width:`${w}px`,height:`${h}px`});
+        return;
+      }
+      const p=imagePlacement(image.width,image.height,rect.width,rect.height,zoom,drag.cropX,drag.cropY);
+      const clamp=(v:number)=>Math.max(0,Math.min(1,v));
+      if (Math.abs(rect.width-p.width)>.01) cropX=clamp(drag.cropX+(event.clientX-drag.x)/(rect.width-p.width));
+      if (Math.abs(rect.height-p.height)>.01) cropY=clamp(drag.cropY+(event.clientY-drag.y)/(rect.height-p.height));
+      $<HTMLInputElement>('crop-x').value=String(cropX); $<HTMLInputElement>('crop-y').value=String(cropY);
+      updateInfo();
+    });
+    const finishDrag=(event:PointerEvent)=>{
+      if(drag?.id!==event.pointerId)return;
+      if(drag.selecting && selection && image && selection.width>5 && event.type==='pointerup') {
+        const rect=cropHost.querySelector('canvas')!.getBoundingClientRect();
+        const p=imagePlacement(image.width,image.height,rect.width,rect.height,zoom,cropX,cropY);
+        const factor=Math.min(8/zoom,rect.width/selection.width), nextZoom=zoom*factor;
+        // Keep the selected area's center fixed if the maximum zoom limits it.
+        const sx=selection.x+selection.width/2-rect.width/(2*factor),sy=selection.y+selection.height/2-rect.height/(2*factor);
+        const clamp=(v:number)=>Math.max(0,Math.min(1,v));
+        const dx=rect.width-p.width*factor,dy=rect.height-p.height*factor;
+        if(Math.abs(dx)>.01)cropX=clamp((p.x-sx)*factor/dx);
+        if(Math.abs(dy)>.01)cropY=clamp((p.y-sy)*factor/dy);
+        zoom=nextZoom;$<HTMLInputElement>('zoom').value=String(zoom);$<HTMLInputElement>('crop-x').value=String(cropX);$<HTMLInputElement>('crop-y').value=String(cropY);
+        selecting=false;$('select-crop').setAttribute('aria-pressed','false');cropHost.classList.remove('selecting');updateInfo();
+      }
+      selection=undefined;selectionBox.hidden=true;drag=undefined;cropHost.classList.remove('dragging');persist();
+    };
+    cropHost.addEventListener('pointerup',finishDrag); cropHost.addEventListener('pointercancel',finishDrag);
+    cropHost.addEventListener('wheel',(event:WheelEvent)=>{
+      if (!image || busy) return;
+      event.preventDefault(); zoom=Math.max(.1,Math.min(8,zoom*Math.exp(-event.deltaY*.001)));
+      $<HTMLInputElement>('zoom').value=String(zoom); updateInfo(); persist();
+    },{passive:false});
     const layerHost = document.createElement('div'); $('layer-info').after(layerHost);
     const layerControls = mountLayerControls(layerHost, () => nozzle, () => layerPreferences, p => { layerPreferences = p; }, () => updateInfo());
     listen('file', 'change', async () => {

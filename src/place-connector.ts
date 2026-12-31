@@ -1,7 +1,7 @@
 import { getProfiles, deformProfile, customDefaults, flattenProfile, knobFamilies, type ConnectorProfile, type KnobFamily } from './connector-profiles';
 import { seededRandom, type Edge, type Point } from './geometry';
 import type { Settings } from './settings';
-export interface ConnectorInstance {id:string;family:KnobFamily;requestedId:string;depth:number;width:number;skew:number;position:number;neckWidth?:number;neckRadius?:number;neckHeight?:number;neckMm?:number}
+export interface ConnectorInstance {id:string;family:KnobFamily;requestedId:string;depth:number;width:number;skew:number;position:number;rotationDegrees?:number;neckWidth?:number;neckRadius?:number;neckHeight?:number;neckMm?:number}
 const cached=new Map<string,ReturnType<typeof flattenProfile>>();
 function shape(p:ConnectorProfile,tolerance=.001) {
   const key=`${p.id}:${tolerance}:${JSON.stringify(p.segments)}:${p.neck}`;if(!cached.has(key)){if(cached.size>200)cached.delete(cached.keys().next().value!);cached.set(key,flattenProfile(p,tolerance));}return cached.get(key)!;
@@ -31,9 +31,10 @@ export function placeConnector(edge:Edge,centers:Point[],s:Settings,attempt:numb
   for(const profile of [first,...remaining])for(const position of positions) {
     const modified=s.randomNecks?deformProfile(profile,neck):profile;
     const normalized=s.randomNecks?flattenProfile(modified,.001):shape(modified);
-    let lo=0,hi=desired;
+    const target=s.randomTabs ? Math.min(s.tabMax,desired*(profile.depthScale||1)) : desired*(profile.depthScale||1);
+    let lo=0,hi=target;
     for(let i=0;i<26;i++){const mid=(lo+hi)/2;if(fits(normalized.hull.map(p=>at(p,mid,position))))lo=mid;else hi=mid;}
-    const depth=fits(normalized.hull.map(p=>at(p,desired,position)))?desired:lo*.96;
+    const depth=fits(normalized.hull.map(p=>at(p,target,position)))?target:lo*.96;
     const minimum=Math.max(.65,(s.clearance+.5)/(normalized.neck*width));
     if(depth<minimum||s.randomTabs&&depth<s.tabMin-1e-5)continue;
     const fine=depth>5?(s.randomNecks?flattenProfile(modified,.005/depth):shape(modified,.005/depth)):normalized;

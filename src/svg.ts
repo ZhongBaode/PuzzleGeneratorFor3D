@@ -1,4 +1,5 @@
-import { booleanPaths, type Pattern, type Point } from './geometry';
+import { usesHProfiles } from './settings';
+import { booleanPaths, geometryVersion, type Pattern, type Point } from './geometry';
 import { requireFitCheck } from './fit-check';
 export const palette = ['#c5d6bf', '#d9c9a8', '#b9ccd6', '#d8bfb2', '#bdc5ab', '#d9d8b8', '#c5c3d4', '#d2be9d'];
 export function pathData(points: Point[], closed = true): string {
@@ -7,7 +8,7 @@ export function pathData(points: Point[], closed = true): string {
 export function escapeXml(value: string) { return value.replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!); }
 export function svgFilename(p: Pattern) {
   const s = p.settings, seed = s.seed.replace(/[^a-z0-9_-]/gi, '_').slice(0, 70);
-  const tabs = s.tabStyle === 'none' ? 'no-tabs' : s.randomTabs ? `tabs-${s.tabMin}-${s.tabMax}mm` : `tab-${s.tabSize}mm`;
+  const tabs = usesHProfiles(s.geometry) ? 'auto-depth' : s.tabStyle === 'none' ? 'no-tabs' : s.randomTabs ? `tabs-${s.tabMin}-${s.tabMax}mm` : `tab-${s.tabSize}mm`;
   const family=!['rectangular','voronoi'].includes(s.geometry)?`-${s.geometry}`:'';
   return `puzzle-${s.width}x${s.height}mm-${s.seed && seed}-${tabs}${family}${s.variationBeta?'-varied':''}-fit-${s.clearance}mm-${s.exportMode === 'mask' ? 'cutting-mask' : s.exportMode === 'cut' ? 'cut-lines' : 'piece-outlines'}.svg`;
 }
@@ -30,7 +31,7 @@ export function exportSvg(p: Pattern): string {
   const s = p.settings;
   const out = [`<?xml version="1.0" encoding="UTF-8"?>`, `<svg xmlns="http://www.w3.org/2000/svg" width="${s.width}mm" height="${s.height}mm" viewBox="0 0 ${s.width} ${s.height}">`,
     `<title>${escapeXml(`Puzzle Foundry · ${p.pieces.length} pieces · seed ${s.seed}`)}</title>`,
-    `<metadata id="puzzle-settings">${escapeXml(JSON.stringify({ generator: 'Puzzle Foundry', geometryVersion: p.familyCounts||s.variationBeta?7:4, units: 'mm', actualCount: p.pieces.length, actualTabRange: [p.minTab, p.maxTab], actualCurveRange:[p.minCurve,p.maxCurve], settings: s, familyCounts:p.familyCounts, variationAttempt:p.variationAttempt, fitCheck:p.fitCheck,curvatureSummary:p.curvatureSummary,connectorCounts:p.connectorCounts,connectorSubstitutions:p.connectorSubstitutions,outgoingHistogram:p.outgoingHistogram,connectors:p.edges.filter(e=>e.connectors?.length).map(e=>({edge:e.id,outgoingCell:e.outgoingCell,profiles:e.connectors})) }))}</metadata>`];
+    `<metadata id="puzzle-settings">${escapeXml(JSON.stringify({ generator: 'Puzzle Foundry', geometryVersion: geometryVersion(p), units: 'mm', actualCount: p.pieces.length, actualTabRange: [p.minTab, p.maxTab], actualCurveRange:[p.minCurve,p.maxCurve], settings: s, familyCounts:p.familyCounts, variationAttempt:p.variationAttempt, fitCheck:p.fitCheck,curvatureSummary:p.curvatureSummary,connectorCounts:p.connectorCounts,connectorSubstitutions:p.connectorSubstitutions,outgoingHistogram:p.outgoingHistogram,connectors:p.edges.filter(e=>e.connectors?.length).map(e=>({edge:e.id,outgoingCell:e.outgoingCell,profiles:e.connectors})) }))}</metadata>`];
   if (s.exportMode === 'mask') {
     out.push('<desc>Subtract the filled channels from the model. The holes are the puzzle pieces to keep. No background, strokes, colors, or labels are exported.</desc>');
     out.push(`<path id="cutting-mask" d="${cuttingMask(p).map(points => pathData(points)).join(' ')}" fill="#000000" fill-rule="evenodd" stroke="none"/>`);

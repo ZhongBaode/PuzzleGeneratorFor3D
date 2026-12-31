@@ -55,3 +55,21 @@ test('zero coverage and disabled curvature suppress all bows, even with beta ena
   assert.ok(full.edges.filter(e=>e.cells.length===2).every(e=>e.curvature>0&&e.curveKind==='wave'));
   assert.throws(()=>validateSettings({...defaults,seamSubset:true,seamMin:2,seamMax:1}),/Minimum seam/);
 });
+
+
+test('free-form connector validation rejects zero-height and crossed imports',()=>{
+ const base=connectorProfiles[0],custom={id:'custom-drawn',name:'Drawn',baseId:base.id,...customDefaults,freeform:{start:base.start,segments:base.segments,neck:base.neck}};
+ assert.equal(validateCustomProfiles([custom])[0].freeform?.segments.length,base.segments.length);
+ assert.throws(()=>validateCustomProfiles([{...custom,freeform:{start:[-1,0],neck:.5,segments:[{kind:'line',to:[0,0]},{kind:'line',to:[1,0]}]}}]),/positive height/);
+ assert.throws(()=>validateCustomProfiles([{...custom,freeform:{start:[-1,0],neck:.5,segments:[{kind:'line',to:[1,1]},{kind:'line',to:[-1,1]},{kind:'line',to:[1,0]}]}}]),/non-crossing/);
+});
+
+
+test('overall height changes the connector Y extent without stretching X',()=>{
+ const base={id:'custom-height',name:'Height',baseId:'long-smooth',...customDefaults};
+ const profile=(height:number)=>getProfiles({...defaults,customProfiles:[{...base,height}]}).at(-1)!;
+ const original=profile(1),tall=profile(1.5),a=flattenProfile(original,.0001).points,b=flattenProfile(tall,.0001).points;
+ const span=(p:[number,number][])=>Math.max(...p.map(q=>q[0]))-Math.min(...p.map(q=>q[0]));
+ assert.ok(Math.abs(span(a)-span(b)*tall.depthScale!)<.002);
+ assert.equal(tall.depthScale,1.5);
+});

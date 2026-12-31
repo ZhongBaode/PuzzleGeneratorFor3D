@@ -306,3 +306,55 @@ test('knob position limits follow piece size and values persist', async ({page})
   await expect(x).toHaveAttribute('max','3.5');
   await expect(page.locator('#knobOffsetX')).toHaveValue('3.5');
 });
+
+
+test('center variation control persists and scales with the piece', async ({page}) => {
+  await page.goto('./?mode=svg');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  const slider=page.locator('[data-slider="knobOffsetCenter"]');
+  await expect(slider).toHaveAttribute('max','14.4');
+  await slider.fill('5');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.reload();
+  await expect(page.locator('#knobOffsetCenter')).toHaveValue('5');
+  await page.locator('#width').fill('40');
+  await expect(slider).toHaveAttribute('max','3.5');
+  await expect(page.locator('#knobOffsetCenter')).toHaveValue('3.5');
+});
+
+
+test('knob rotation slider is limited to 45 degrees and persists',async({page})=>{
+  await page.goto('./?mode=svg');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  const slider=page.locator('[data-slider="knobRotation"]');
+  await expect(slider).toHaveAttribute('max','45');
+  await slider.fill('30');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.reload();
+  await expect(page.locator('#knobRotation')).toHaveValue('30');
+  await page.locator('#knobRotation').fill('46');
+  await expect(page.locator('#error')).toContainText('knobRotation');
+  await expect(page.locator('#download')).toBeDisabled();
+});
+
+
+test('distribution graphs update independently and settings persist',async({page})=>{
+  await page.goto('./?mode=svg');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.locator('#knobOffsetX').fill('4');
+  await page.locator('.distribution-settings > summary').click();
+  const card=page.locator('[data-distribution="knobXMean"]');
+  await card.locator('summary').click();
+  const curve=card.locator('polyline'),initial=await curve.getAttribute('points');
+  await page.locator('[data-slider="knobXMean"]').fill('50');
+  await expect(card.locator('.distribution-caption')).toContainText('peak 2.00 mm');
+  expect(await curve.getAttribute('points')).not.toBe(initial);
+  const shifted=await curve.getAttribute('points');
+  await page.locator('[data-slider="knobXSpread"]').fill('15');
+  expect(await curve.getAttribute('points')).not.toBe(shifted);
+  await expect(page.locator('#knobYMean')).toHaveValue('0');
+  await expect(page.locator('#status-text')).toHaveText('Geometry ready');
+  await page.reload();
+  await expect(page.locator('#knobXMean')).toHaveValue('50');
+  await expect(page.locator('#knobXSpread')).toHaveValue('15');
+});
